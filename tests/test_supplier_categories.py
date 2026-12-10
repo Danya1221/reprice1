@@ -3,7 +3,8 @@ import unittest
 from collections import Counter
 
 from config import Settings
-from prices import Item, activation_state, parse_documents, render_blocks, select_items
+from prices import Item, activation_state, display_title, parse_documents, render_blocks, select_items
+from runtime import merge_lowest
 
 
 SAMPLE = """Meta Oakley HSTN S51 (F Black, L Clear) 00W8002🇺🇸 — 30 300
@@ -44,6 +45,39 @@ EXPECTED_BLOCKS = (
 
 
 class SupplierCategoryTests(unittest.TestCase):
+    def test_device_bundle_details_do_not_put_complete_devices_in_accessories(self):
+        examples = (
+            ("15R 12/256 CPH2769 Mint (No Charger) 🇪🇺", "OnePlus", "Mint Breeze без зарядки"),
+            ("Honor 400 8/256 Midnight Blackбез зарядки 🇪🇺", "Honor", "Black без зарядки"),
+            ("MatePad Pro 12.2 12+256GB PaperMatte WF+Чехол Gray 53014SVK 🇷🇺", "Huawei", "Wi-Fi Gray 53014SVK с чехлом"),
+            ("Mi 14T Pro 12/512 Titan Blueбез зарядки 🇪🇺", "Xiaomi", "Blue без зарядки"),
+            ("Redmi Pad 2 4/256 Wi-Fi 11 Purple (чехол в комплекте) 🇪🇺", "Redmi", "Lavender Purple с чехлом"),
+            ("⌚️ Google Pixel Watch 5 Wi-Fi 45mm Matte Black Aluminum Case/Obsidian Active Band", "Google", "Aluminum Case/Obsidian Active Band"),
+            ("OnePlus 13R Original Sandstone Magnetic Case Black", "Аксессуары", "Magnetic Case"),
+            ("OnePlus 15 sandstone Black case 🇪🇺", "Аксессуары", "Black case"),
+            ("Pad 4 Folio Case Brown 🇪🇺", "Аксессуары", "Folio Case"),
+            ("Pencil Pro MX2D3", "Аксессуары", "Pencil Pro"),
+            ("🔌Google Charger 45W USB-C White", "Аксессуары", "Google Charger"),
+            ("Lightning Digital AV Adapter MD826", "Аксессуары", "Digital AV Adapter"),
+        )
+        for title, block, description in examples:
+            with self.subTest(title=title):
+                fresh = parse_documents(["Аксессуары\n" + title + " — 35000"]).items[0]
+                cached = Item.from_dict({**fresh.to_dict(), "title": title, "block": "Аксессуары", "accessory": True})
+                for item in (fresh, cached):
+                    self.assertEqual((item.block, item.accessory), (block, block == "Аксессуары"))
+                    self.assertIn(description, display_title(item))
+                    self.assertFalse(item.title.startswith("\ufe0f"))
+
+    def test_supplier_spellings_merge_without_merging_different_bundles(self):
+        first = parse_documents(['''15R 12/256 CPH2769 Mint (No Charger) 🇪🇺 — 47 800
+Redmi Pad 2 11" 4/256 Wi-Fi Lavender Purple с чехлом 🇪🇺 — 18 500
+Redmi Pad 2 11" 4/256 Wi-Fi Lavender Purple 🇪🇺 — 17 700''']).items
+        second = parse_documents(['''OnePlus 15R 12/256 CPH2769 Mint Breezeбез зарядки 🇪🇺 — 48 000
+Redmi Pad 2 4/256 Wi-Fi 11 Purple (чехол в комплекте) 🇪🇺 — 18 400''']).items
+        merged = merge_lowest([first, second])
+        self.assertEqual({str(item.price) for item in merged}, {"47800", "18400", "17700"})
+
     def test_dji_microphone_kit_is_visible_with_accessories_disabled(self):
         title = "DJI Mic Mini (2TX+1RX+Charging Case)"
         fresh = parse_documents([title + " — 6 900"]).items[0]

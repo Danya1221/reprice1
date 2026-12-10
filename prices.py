@@ -43,8 +43,19 @@ def strip_price_status_suffix(value):
 
 ACCESSORY = re.compile(r"акс(?:ессуар|ис)|чехол|стекло|кабел[ья]|кабель|адаптер|[АA]dapter|переходник|зарядк|"
                        r"ремеш|бампер|case\b|charger\b|cable\b|"
+                       r"^\s*Pencil\s*(?:\(|\d|Pro\b|Tips\b)|"
                        r"\b(?:tempered\s+glass|screen\s+protector)\b|"
                        r"\bgadgess\b.*\bglass\b|^\s*(?:premium\s+)?corning\s+glass\b", re.I)
+DEVICE_NO_CHARGER = re.compile(
+    r"(?:\(\s*)?(?:без\s+(?:зарядки|зарядного\s+устройства|адаптера(?:\s+питания)?)|"
+    r"\b(?:without|no|w/o)\s+(?:a\s+)?(?:charger|power\s+adapter|charging\s+brick))\b(?:\s*\))?", re.I,
+)
+TABLET_CASE_INCLUDED = (
+    r"(?:\(\s*)?(?:\+\s*(?:чехол|cover|case)\b|"
+    r"\b(?:с\s+чехлом|чехол\s+в\s+комплекте|with\s+(?:a\s+)?(?:cover|case)|"
+    r"(?:cover|case)\s+included)\b)(?:\s*\))?"
+)
+TABLET_NO_CASE = r"(?:\(\s*)?\b(?:без\s+чехла|(?:without|no|w/o)\s+(?:a\s+)?(?:cover|case))\b(?:\s*\))?"
 DJI_MIC_KIT = re.compile(
     r"^\s*DJI\s+Mic\b.*?(?P<bundle>\((?=[^)]*\b\d+\s*TX\b)(?=[^)]*\b\d+\s*RX\b)[^)]*\))",
     re.I,
@@ -510,10 +521,10 @@ HUAWEI_FINISH_ALIASES = {
 TABLET_BUNDLE_ALIASES = {
     "без клавиатуры": r"\b(?:без\s+(?:клавиатуры|клавы)|(?:without|no|w/o)\s+(?:kb|keyboard))\b",
     "без стилуса": r"\b(?:без\s+стилуса|(?:without|no|w/o)\s+(?:pen|stylus))\b",
-    "без чехла": r"\b(?:без\s+чехла|(?:without|no|w/o)\s+cover)\b",
+    "без чехла": TABLET_NO_CASE,
     "с клавиатурой": r"(?:\+\s*)?\b(?:with\s+)?(?:kb|keyboard|клавиатура|с\s+клавиатурой)\b",
     "со стилусом": r"(?:\+\s*)?(?<![\w-])(?:with\s+)?(?:pen|stylus|стилус|со\s+стилусом)\b",
-    "с чехлом": r"(?:\+\s*)?\b(?:with\s+)?(?:cover|с\s+чехлом)\b",
+    "с чехлом": TABLET_CASE_INCLUDED + r"|\bcover\b",
 }
 TABLET_NETWORK_LABELS = {"Wi-Fi": "Wi-Fi", "LTE": "LTE (SIM)", "5G": "5G (SIM)",
                           "SIM": "SIM", "": "Связь не указана"}
@@ -707,7 +718,9 @@ def redmi_pad_2_name(title):
     diagonal = size[1].replace(",", ".")
     details = details[:size.start()] + " " + details[size.end():]
     network = networks[0]
-    colour = clean(re.sub(TABLET_NETWORK_ALIASES[network], " ", details, flags=re.I)).strip(" -")
+    details = re.sub(TABLET_NETWORK_ALIASES[network], " ", details, flags=re.I)
+    details, bundles = tablet_bundles(details)
+    colour = clean(details).strip(" -")
     if diagonal == "11":
         aliases = {
             "green": "Mint Green", "mint green": "Mint Green",
@@ -717,7 +730,7 @@ def redmi_pad_2_name(title):
             "lavender purple": "Lavender Purple",
         }
         colour = aliases.get(colour.casefold(), colour)
-    return clean(f'Redmi Pad 2 {diagonal}" {tablet_memory_label(memory)} {network} {colour}')
+    return clean(f'Redmi Pad 2 {diagonal}" {tablet_memory_label(memory)} {network} {colour} ' + " ".join(bundles))
 
 
 SAMSUNG_CHARGER = re.compile(r"^(?:🔌\ufe0f?\s*)?Samsung\s+EP[- ]?T(2510|4510|4511|6530)\b", re.I)
@@ -740,12 +753,21 @@ def samsung_charger_name(title):
     return clean(f"Samsung EP-T{part} {power}W {ports} " + details)
 
 
+def has_device_configuration(title):
+    return bool(TABLET_MEMORY.search(title) or DJI_MIC_KIT.search(title)
+                or PIXEL_WATCH_CONFIGURATION.search(title)
+                or SAMSUNG_CHARGER.match(FLAGS.sub("", title).strip())
+                or (iphone_model(title) and re.search(r"\b(?:64|128|256|512)\b|\b[12]\s*TB\b", title, re.I)))
+
+
 def is_accessory(title):
+    title = strip_decoration(title)
     if re.search(r"\bmonarch\b.*\bsamsung\b", title, re.I):
         return True
     # A charger with an included cable is still the Samsung charger offer.
     if SAMSUNG_CHARGER.match(FLAGS.sub("", title).strip()):
         return False
+    configured = has_device_configuration(title)
     # A TX/RX kit is a microphone system. Its included Charging Case does not
     # turn it into an accessory; a case sold on its own still is an accessory.
     kit = DJI_MIC_KIT.search(title)
@@ -754,12 +776,16 @@ def is_accessory(title):
     if PIXEL_WATCH_CONFIGURATION.search(title):
         # In a watch size/case/band configuration, Case describes the housing.
         title = WATCH_BODY_CASE.sub("", title)
+    if configured:
+        title = DEVICE_NO_CHARGER.sub(" ", title)
+        if re.search(r"\b(?:MatePad|Pad|Tab|iPad)\b", title, re.I):
+            title = re.sub(TABLET_CASE_INCLUDED + "|" + TABLET_NO_CASE, " ", title, flags=re.I)
     return bool(ACCESSORY.search(title))
 
 
 def strip_decoration(text):
     text = re.sub(r"^\s*[▫▪◽◾]\ufe0f?\s*", "", text)
-    return clean(text).strip(" \t•▫▪◽◾🔹🔸📱📦🎧⌚🔥✅*_-—–")
+    return clean(text).strip(" \t•▫▪◽◾🔹🔸📱📦🎧⌚🔥✅*_-—–\ufe0e\ufe0f")
 
 
 def currency_name(value, default="RUB"):
@@ -1124,6 +1150,19 @@ def normal_title(title, context=""):
     # Restrict the substitution to the model prefix, not product descriptions.
     title = re.sub(r"^((?:iPhone\s*:?\s*)?\d{1,2})\s*[eе]\b", r"\1e", title, flags=re.I)
     plain = FLAGS.sub("", title).strip()
+    if re.match(r"^(?:Huawei\s+)?MatePad\b", plain, re.I):
+        title = re.sub(r"\b(\d{1,2})\s*\+\s*(\d{2,4}\s*(?:GB|ГБ)?)\b", r"\1/\2", title, flags=re.I)
+        if re.match(r"^MatePad\b", plain, re.I):
+            title = "Huawei " + title
+    elif re.match(r"^Mi\s+\d{2}T\b", plain, re.I) and TABLET_MEMORY.search(plain):
+        title = "Xiaomi " + title
+    elif re.match(r"^(?:OnePlus\s+)?15R\b", plain, re.I) and re.search(r"\bCPH2769\b", plain, re.I):
+        if re.match(r"^15R\b", plain, re.I):
+            title = "OnePlus " + title
+        title = re.sub(r"\bMint(?:\s+Breeze)?(?=без|\b)", "Mint Breeze", title, flags=re.I)
+    if has_device_configuration(title):
+        title = DEVICE_NO_CHARGER.sub(" без зарядки ", title)
+    plain = FLAGS.sub("", title).strip()
     if context == "Xiaomi" and re.match(r"^\d{2}[A-Z]?(?:\s+[A-Z0-9]+){0,3}\s+\d{1,2}\s*/", plain, re.I):
         title = "Xiaomi " + title
     elif SHORT_IPHONE.match(plain):
@@ -1203,8 +1242,7 @@ class Item:
         if data.get("block") not in {"ASIS", "CPO"}:
             model = iphone_model(data["title"])
             known = iphone_publish_block(model) if model else product_block(data["title"])
-            complete_device = (DJI_MIC_KIT.search(data["title"]) or PIXEL_WATCH_CONFIGURATION.search(data["title"])
-                               or SAMSUNG_CHARGER.match(FLAGS.sub("", data["title"]).strip()))
+            complete_device = has_device_configuration(data["title"])
             if known == "Apple Accessories" or (known and complete_device and not is_accessory(data["title"])):
                 data.update(block=known, accessory=False)
             elif is_accessory(data["title"]):
