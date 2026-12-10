@@ -9,8 +9,8 @@ from first_message_publisher import PinnedBotAPIPublisher
 from prices import iphone_bundle_key, physical_message_labels, physical_page_labels, physical_order_label
 
 
-CATALOG_TEXT = "🗂 КАТАЛОГ — выбери модель или категорию\nНажми на кнопку — перейдёшь к нужной части прайса.\nСкопируй позицию вместе с ценой и пришли её менеджеру."
-SAMSUNG_MENU_TEXT = "Samsung\nВыбери модель"
+CATALOG_TEXT = "🗂 КАТАЛОГ — выбери бренд\nСкопируй позицию вместе с ценой и пришли её менеджеру."
+MODEL_MENUS = "model_menus"
 MENU_PAGE_SIZE = 80
 
 
@@ -117,7 +117,7 @@ def catalog_group(title):
 
 
 class CatalogPublisher(PinnedBotAPIPublisher):
-    supports_samsung_models = True
+    supports_model_catalog = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -176,17 +176,18 @@ class CatalogPublisher(PinnedBotAPIPublisher):
                     raise
         if records:
             self.save_catalog([])
-        await self._trim_catalog(self.catalog_records("samsung_menu"), state_key="samsung_menu")
+        for state_key in (MODEL_MENUS, "samsung_menu"):
+            await self._trim_catalog(self.catalog_records(state_key), state_key=state_key)
         return await super()._before_recreate_first()
 
-    async def _catalog_entry(self, records, index, text, keyboard, state_key="catalog", *, verify=False):
+    async def _catalog_entry(self, records, index, text, keyboard, state_key="catalog"):
         record = records[index] if index < len(records) else {}
         payload = {"chat_id": self.target, "text": text,
                    "reply_markup": {"inline_keyboard": keyboard}, "disable_web_page_preview": True}
         content_hash = digest(json.dumps([text, keyboard], ensure_ascii=False, sort_keys=True))
         changed = 0
         needs_edit = record.get("hash") != content_hash
-        if record.get("id") and (needs_edit or verify):
+        if record.get("id") and needs_edit:
             try:
                 await self.api("editMessageText", message_id=record["id"], **payload)
                 changed = int(needs_edit)
@@ -200,71 +201,101 @@ class CatalogPublisher(PinnedBotAPIPublisher):
             message = await self.api("sendMessage", disable_notification=True, **payload)
             record = {"id": int(message["message_id"])}
             changed = 1
-        record.update({"hash": content_hash, "text": text})
-        if state_key == "samsung_menu":
+        previous = records[index] if index < len(records) else {}
+        record = {**record, "hash": content_hash, "text": text}
+        if state_key == MODEL_MENUS:
             record["keyboard"] = keyboard
         if index == len(records):
             records.append(record)
         else:
             records[index] = record
-        self.save_catalog(records, state_key)
+        if previous != record:
+            self.save_catalog(records, state_key)
         if changed:
             await asyncio.sleep(max(0, self.settings.send_delay))
         return changed
 
-    def _samsung_pages(self, pages):
+    def _model_batches(self, pages):
         if not message_link(self.target, 1):
-            return {}
-        labels = physical_page_labels(pages)
-        has_models = any(page_title(content).startswith("Samsung Galaxy ") for content in pages.values())
-        if not has_models:
-            return {}
-        samsung = {}
-        for (key, content), label in zip(pages.items(), labels):
-            title = page_title(content)
-            if title.startswith("Samsung Galaxy "):
-                samsung[key] = label.removeprefix("Samsung ")
-            elif title == "Samsung":
-                sections = re.findall(r"<b>— (Samsung .*?) —</b>", content)
-                label = " / ".join(dict.fromkeys(html.unescape(section).removeprefix("Samsung ") for section in sections))
-                samsung[key] = label or "Другие устройства Samsung"
-        return samsung
+            return [], {}
+        models = getattr(pages, "models", {})
+        if not models:
+            published = self.state.get("published_navigation", {})
+            if published.get("binding") == self.binding():
+                models = {entry["page_key"]: entry for entry in published.get("entries", []) if entry.get("brand")}
+        groups = {}
+        for key in pages:
+            if key in models:
+                groups.setdefault(models[key]["brand"], []).append(key)
+        batches = []
+        for brand, keys in groups.items():
+            chunks = [keys[i:i + MENU_PAGE_SIZE] for i in range(0, len(keys), MENU_PAGE_SIZE)]
+            batches.extend((brand, index, len(chunks), chunk) for index, chunk in enumerate(chunks))
+        return batches, models
 
-    async def _prepare_samsung_menu(self, count):
-        records = self.catalog_records("samsung_menu")
+    async def _prepare_model_menus(self, count):
+        binding = self.binding()
+        existing = self.catalog_records(MODEL_MENUS)
+        if existing and count:
+            index = int(self.state.get("publication_probe_cursor", 0)) % len(existing)
+            record = existing[index]
+            if record.get("hash"):
+                try:
+                    await self.api("editMessageText", chat_id=self.target, message_id=record["id"],
+                                   text=record["text"], reply_markup={"inline_keyboard": record["keyboard"]},
+                                   disable_web_page_preview=True)
+                except RuntimeError as exc:
+                    if is_missing_message_error(exc):
+                        existing.pop(index)
+                    elif "message is not modified" not in str(exc).lower():
+                        raise
+
+        # Menus occupy the earliest managed slots. The remaining price slots are
+        # sorted by message ID by the publisher, so menus cannot split a brand.
+        previous = self.state.get("published", {})
+        manifest = previous.get("messages", {}) if previous.get("binding") == binding else {}
+        menus = {int(record["id"]): record for record in existing}
+        prices = {int(entry["id"]): key for key, entry in manifest.items() if entry.get("id")}
+        chosen = set(sorted(menus.keys() | prices.keys())[:count])
+        records = [menus.get(ident, {"id": ident}) for ident in sorted(chosen)]
+        price_slots = {key: entry for key, entry in manifest.items()
+                       if entry.get("id") and int(entry["id"]) not in chosen}
+        for ident, record in menus.items():
+            if ident not in chosen:
+                price_slots[f"__menu_slot__:{ident}"] = {
+                    "id": ident, "reply_markup": {"inline_keyboard": record.get("keyboard", [])},
+                }
+        if records != self.catalog_records(MODEL_MENUS) or price_slots != manifest:
+            self.state.update({
+                "published": {"binding": binding, "messages": price_slots},
+                MODEL_MENUS: {"binding": binding, "messages": records},
+            })
+
         changes = 0
-        if records and count:
-            index = int(self.state.get("publication_probe_cursor", 0)) % min(len(records), count)
-            saved = records[index]
-            changes += await self._catalog_entry(
-                records, index, saved["text"], saved.get("keyboard", []), "samsung_menu", verify=True
-            )
         while len(records) < count:
-            changes += await self._catalog_entry(records, len(records), SAMSUNG_MENU_TEXT, [], "samsung_menu")
+            changes += await self._catalog_entry(records, len(records), "Выбор модели", [], MODEL_MENUS)
         return records, changes
 
-    async def _update_samsung_menu(self, samsung, records):
+    async def _update_model_menus(self, batches, records, models):
         manifest = self.state.get("published", {}).get("messages", {})
         changes = 0
-        keys = list(samsung)
-        count = (len(keys) + MENU_PAGE_SIZE - 1) // MENU_PAGE_SIZE
-        for index in range(count):
+        for position, (brand, index, count, keys) in enumerate(batches):
             buttons = [
-                {"text": samsung[key][:64], "url": message_link(self.target, manifest[key]["id"])}
-                for key in keys[index * MENU_PAGE_SIZE:(index + 1) * MENU_PAGE_SIZE]
+                {"text": models[key]["label"].removeprefix(brand + " ")[:64],
+                 "url": message_link(self.target, manifest[key]["id"])}
+                for key in keys
             ]
             rows = [buttons[start:start + 2] for start in range(0, len(buttons), 2)]
-            text = SAMSUNG_MENU_TEXT
+            text = f"{brand}\nВыбери модель"
             if count > 1:
                 text += f"\nСтраница {index + 1} из {count}"
                 links = []
                 if index > 0:
-                    links.append({"text": "‹ Модели", "url": message_link(self.target, records[index - 1]["id"])})
+                    links.append({"text": "‹ Модели", "url": message_link(self.target, records[position - 1]["id"])})
                 if index + 1 < count:
-                    links.append({"text": "Модели ›", "url": message_link(self.target, records[index + 1]["id"])})
+                    links.append({"text": "Модели ›", "url": message_link(self.target, records[position + 1]["id"])})
                 rows.append(links)
-            changes += await self._catalog_entry(records, index, text, rows, "samsung_menu")
-        await self._trim_catalog(records, count, "samsung_menu")
+            changes += await self._catalog_entry(records, position, text, rows, MODEL_MENUS)
         return changes
 
     async def _prepare_catalog(self, count):
@@ -296,7 +327,7 @@ class CatalogPublisher(PinnedBotAPIPublisher):
                 await self._catalog_entry(records, index, CATALOG_TEXT + "\n\nОбновляю разделы…", [])
         return records
 
-    async def _update_catalog(self, pages, records, samsung, samsung_menu):
+    async def _update_catalog(self, pages, records, models, model_menus):
         manifest = self.state.get("published", {}).get("messages", {})
         buttons = []
         navigation = []
@@ -310,7 +341,7 @@ class CatalogPublisher(PinnedBotAPIPublisher):
         apple_labels = [apple_catalog_label(content) for content in contents
                         if page_title(content).casefold().strip() == "apple"]
         label_counts = {}
-        samsung_added = False
+        brands_added = set()
 
         for (key, content), title in zip(pages.items(), labels):
             if key not in manifest:
@@ -334,14 +365,18 @@ class CatalogPublisher(PinnedBotAPIPublisher):
 
             if len(label) > 64:
                 label = label[:61].rstrip() + "…"
-            navigation.append({"order_key": title, "label": label, "page_key": key,
-                               "message_id": int(manifest[key]["id"])})
-            if key in samsung:
-                if not samsung_added:
-                    buttons.append({"text": "Samsung", "url": message_link(self.target, samsung_menu[0]["id"])})
-                    samsung_added = True
+            entry = {"order_key": title, "label": label, "page_key": key,
+                     "message_id": int(manifest[key]["id"])}
+            model = models.get(key)
+            if model:
+                brand = model["brand"]
+                entry.update(model, label=model["label"])
+                if brand not in brands_added:
+                    buttons.append({"text": brand, "url": message_link(self.target, model_menus[brand])})
+                    brands_added.add(brand)
             else:
                 buttons.append({"text": label, "url": link})
+            navigation.append(entry)
 
         # Preserve the exact physical post order. The catalog is navigation to
         # those posts, so it must not reorder or rename them independently.
@@ -391,7 +426,8 @@ class CatalogPublisher(PinnedBotAPIPublisher):
                 if not is_missing_message_error(exc):
                     raise
         self.save_catalog([])
-        await self._trim_catalog(self.catalog_records("samsung_menu"), state_key="samsung_menu")
+        for state_key in (MODEL_MENUS, "samsung_menu"):
+            await self._trim_catalog(self.catalog_records(state_key), state_key=state_key)
         self.state.set("first_message", {})
         await self._clear_managed_price_posts()
         self.state.set("first_message_layout_version", 2)
@@ -401,36 +437,35 @@ class CatalogPublisher(PinnedBotAPIPublisher):
             await self.ensure_target()
             await self._repair_first_message_layout_once()
             await self._ensure_first_message()
-            samsung = self._samsung_pages(pages)
-            menu_count = (len(samsung) + MENU_PAGE_SIZE - 1) // MENU_PAGE_SIZE
-            samsung_menu, changes = await self._prepare_samsung_menu(menu_count)
+            batches, models = self._model_batches(pages)
+            menu_records, changes = await self._prepare_model_menus(len(batches))
+            menu_ids = {brand: menu_records[i]["id"] for i, (brand, first, _, _) in enumerate(batches) if not first}
             self._price_markups = {
                 key: {"inline_keyboard": [[{"text": "‹ К выбору моделей",
-                                           "url": message_link(self.target, samsung_menu[index // MENU_PAGE_SIZE]["id"])}]]}
-                for index, key in enumerate(samsung)
+                                           "url": message_link(self.target, menu_records[i]["id"])}]]}
+                for i, (_, _, _, keys) in enumerate(batches) for key in keys
             }
-            # First publish/reorder every price page. Only then create or move the
-            # navigation catalog, otherwise Telegram places it before later posts.
             try:
                 changes += await super().publish(pages)
+                manifest = self.state.get("published", {}).get("messages", {})
+                price_ids = [manifest[key]["id"] for key in pages]
+                if batches and price_ids != sorted(price_ids):
+                    # A post deleted after the recovery probe may have been
+                    # replaced at the end. Restore physical order before linking.
+                    changes += await super().publish(pages)
             finally:
                 self._price_markups = {}
-            changes += await self._update_samsung_menu(samsung, samsung_menu)
-            count = 1
-            records = await self._prepare_catalog(count)
-
-            # Existing Telegram catalog messages may carry a hash produced by an
-            # older button-layout algorithm.  Force one in-place keyboard rewrite
-            # when this layout version changes; keep the same message ID.
+            changes += await self._update_model_menus(batches, menu_records, models)
+            records = await self._prepare_catalog(1)
             force_catalog = int(self.state.get("catalog_layout_version", 0) or 0) < 10
             if force_catalog:
                 for record in records:
                     record["hash"] = ""
                 self.save_catalog(records)
-
-            changes += await self._update_catalog(pages, records, samsung, samsung_menu)
+            changes += await self._update_catalog(pages, records, models, menu_ids)
             if force_catalog:
                 self.state.set("catalog_layout_version", 10)
+            await self._trim_catalog(self.catalog_records("samsung_menu"), state_key="samsung_menu")
             return changes
 
     async def set_first_message(self, text):

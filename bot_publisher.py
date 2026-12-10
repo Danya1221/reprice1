@@ -8,11 +8,14 @@ stored in the persistent state, so Railway redeploys do not lose it.
 import asyncio
 import hashlib
 import html
+import logging
 import re
 from contextlib import suppress
 
 import aiohttp
 from telethon.extensions import html as telegram_html
+
+log = logging.getLogger(__name__)
 
 
 def digest(text):
@@ -392,7 +395,9 @@ class BotAPIPublisher:
                 manifest = self.arrange_manifest(pages, manifest)
                 self.state.set("published", {"binding": binding, "messages": manifest})
 
-            for key, content in pages.items():
+            for position, (key, content) in enumerate(pages.items(), 1):
+                if len(pages) >= 75 and position % 25 == 0 and changes:
+                    log.info("Публикация прайса: обработано %d/%d постов", position - 1, len(pages))
                 entry = manifest.get(key)
                 message_id = entry.get("id") if entry else None
                 content_hash = digest(content)
@@ -406,6 +411,8 @@ class BotAPIPublisher:
                         entry.get("hash") == content_hash or entry.get("content") == content
                     )
                 )
+                if unchanged and entry.get("hash") == content_hash:
+                    continue
                 changed_this_page = False
 
                 # Most syncs change only a few price blocks. The old implementation

@@ -44,7 +44,8 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
 
     def catalog_edit(self):
         return [payload for method, payload in self.publisher.calls
-                if method == "editMessageText" and payload.get("reply_markup")][-1]
+                if method == "editMessageText" and "КАТАЛОГ" in payload["text"]
+                and payload.get("reply_markup")][-1]
 
     async def test_changed_page_key_reuses_message_and_updates_correct_button(self):
         first = {"old": "<b>Xiaomi • Google</b>\n\n<code>Xiaomi 15 — 48000</code>"}
@@ -127,7 +128,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         await self.publisher.publish(pages)
         self.assertFalse(any(method == "sendMessage" for method, _ in self.publisher.calls))
 
-    async def test_new_generation_precedes_saved_posts_and_catalog_links(self):
+    async def test_new_iphone_generation_joins_existing_brand_without_moving_it(self):
         service = SyncService(None, Settings(send_delay=0), self.state)
         service.publisher = self.publisher
         service.set_option("physical_order", ["Dyson", "Apple", "iPhone 17"])
@@ -135,19 +136,21 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         original_ids = {entry["id"] for entry in self.state.get("published")["messages"].values()}
         items = self.items + parse_documents(["iPhone 18 256 Blue — 150000"]).items
         await service.render(items=items)
-        expected = ["iPhone 18", "Dyson", "Apple", "iPhone 17"]
+        expected = ["Dyson HS08", "AirPods 4", "iPhone 17", "iPhone 18"]
         manifest = self.state.get("published")["messages"]
         slots = sorted(manifest.values(), key=lambda entry: entry["id"])
         self.assertTrue(original_ids.issubset({entry["id"] for entry in slots}))
         self.assertEqual(physical_message_labels([entry["content"] for entry in slots]), expected)
         buttons = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
-        self.assertEqual([button["text"] for button in buttons], expected)
-        by_title = {physical_message_labels([entry["content"]])[0]: entry for entry in slots}
-        self.assertEqual([button["url"] for button in buttons],
-                         [f"https://t.me/c/777/{by_title[title]['id']}" for title in expected])
+        self.assertEqual([button["text"] for button in buttons], ["Dyson", "Apple", "iPhone"])
+        iphone_menu = self.state.get("model_menus")["messages"][-1]
+        self.assertEqual(buttons[-1]["url"], f"https://t.me/c/777/{iphone_menu['id']}")
+        model_buttons = [button for row in iphone_menu["keyboard"] for button in row]
+        self.assertEqual([button["url"] for button in model_buttons],
+                         [f"https://t.me/c/777/{post['id']}" for post in slots[-2:]])
         await service.render(items=items)
         buttons = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
-        self.assertEqual([button["text"] for button in buttons], expected)
+        self.assertEqual([button["text"] for button in buttons], ["Dyson", "Apple", "iPhone"])
 
     async def test_new_price_page_moves_catalog_to_end_without_notification(self):
         service = SyncService(None, Settings(send_delay=0), self.state)
@@ -479,7 +482,7 @@ Z Fold 7 12/256 Black — 120000"""]).items
         service.publisher = self.publisher
         count, _ = await service.render(items=items)
         self.assertEqual(count, len(entries))
-        menu = self.state.get("samsung_menu")["messages"][0]
+        menu = self.state.get("model_menus")["messages"][0]
         menu_link = f"https://t.me/c/777/{menu['id']}"
         root = self.catalog_edit()["reply_markup"]["inline_keyboard"]
         self.assertEqual(root, [[{"text": "Samsung", "url": menu_link}]])
@@ -504,12 +507,59 @@ Z Fold 7 12/256 Black — 120000"""]).items
 
         self.publisher.api = deleted_menu
         await service.render(items=items)
-        new_menu = self.state.get("samsung_menu")["messages"][0]
+        new_menu = self.state.get("model_menus")["messages"][0]
         self.assertNotEqual(new_menu["id"], old_menu_id)
         latest = self.state.get("published")["messages"]
         for row in latest.values():
             self.assertEqual(row["reply_markup"]["inline_keyboard"][0][0]["url"],
                              f"https://t.me/c/777/{new_menu['id']}")
+
+    async def test_models_stay_contiguous_by_brand_after_migrating_scrambled_posts(self):
+        old_pages = {
+            "samsung-a": "<b>Samsung</b>\n\n<code>Samsung A56 — 35000</code>",
+            "iphone-17": "<b>iPhone 17</b>\n\n<code>iPhone 17 — 60000</code>",
+            "xiaomi-17": "<b>Xiaomi</b>\n\n<code>Xiaomi 17 — 70000</code>",
+            "samsung-s": "<b>Samsung</b>\n\n<code>Samsung S26 — 65000</code>",
+            "iphone-18": "<b>iPhone 18</b>\n\n<code>iPhone 18 — 90000</code>",
+        }
+        await self.publisher.publish(old_pages)
+        service = SyncService(None, Settings(), self.state)
+        service.publisher = self.publisher
+        service.set_option("physical_order", ["Samsung Galaxy A56", "iPhone 17", "Xiaomi 17",
+                                              "Samsung Galaxy S26", "iPhone 18", "Xiaomi 17 Ultra"])
+        items = parse_documents(["""Samsung Galaxy A56 8/256 Black — 35000
+iPhone 17 256 Black — 60000
+Xiaomi 17 12/256 Black — 70000
+Samsung Galaxy S26 12/256 Black — 65000
+iPhone 18 256 Silver — 90000
+Xiaomi 17 Ultra 16/512 Black — 100000"""]).items
+        published_count, _ = await service.render(items=items)
+        self.assertEqual(published_count, len(items))
+        navigation = self.state.get("published_navigation")["entries"]
+        self.assertEqual([entry["brand"] for entry in navigation],
+                         ["Samsung", "Samsung", "iPhone", "iPhone", "Xiaomi", "Xiaomi"])
+        self.assertEqual([entry["label"] for entry in navigation],
+                         ["Samsung Galaxy A56", "Samsung Galaxy S26", "iPhone 17", "iPhone 18",
+                          "Xiaomi 17", "Xiaomi 17 Ultra"])
+        root = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
+        menus = self.state.get("model_menus")["messages"]
+        self.assertEqual([button["text"] for button in root], ["Samsung", "iPhone", "Xiaomi"])
+        self.assertEqual([button["url"] for button in root], [f"https://t.me/c/777/{menu['id']}" for menu in menus])
+        self.assertLess(max(menu["id"] for menu in menus), min(entry["message_id"] for entry in navigation))
+        self.assertEqual([entry["message_id"] for entry in navigation], sorted(entry["message_id"] for entry in navigation))
+        for index, menu in enumerate(menus):
+            links = {button["url"] for row in menu["keyboard"] for button in row}
+            entries = navigation[index * 2:index * 2 + 2]
+            self.assertEqual(links, {f"https://t.me/c/777/{entry['message_id']}" for entry in entries})
+            for entry in entries:
+                post = self.state.get("published")["messages"][entry["page_key"]]
+                self.assertEqual(post["reply_markup"]["inline_keyboard"], [[{
+                    "text": "‹ К выбору моделей", "url": f"https://t.me/c/777/{menu['id']}",
+                }]])
+        await self.publisher.hide_existing()
+        self.assertEqual(self.state.get("model_menus")["messages"], menus)
+        self.assertTrue(all("Продажи закрыты" in entry["content"]
+                            for entry in self.state.get("published")["messages"].values()))
 
     async def test_catalog_keeps_base_groups_compact_and_iphone_models_direct(self):
         items = parse_documents(["""iPhone 16 128 Black — 60000

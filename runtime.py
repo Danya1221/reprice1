@@ -15,8 +15,8 @@ from config import Source
 from price_history import price_day, record_prices
 
 from prices import (
-    FLAGS, ASIS, CPO, Item, clean, identity, iphone_model, sim_type, resolve_iphone_sim, merge_physical_order, physical_brand_label,
-    physical_message_labels, physical_page_labels, product_block, render_blocks, select_items,
+    FLAGS, ASIS, CPO, Item, clean, identity, iphone_model, sim_type, resolve_iphone_sim, physical_brand_label,
+    physical_message_labels, published_page_order, product_block, render_blocks, select_items,
     display_title, marked_price, price_text, normalize_iphone_18_pro_max_color, offer_market_parts, samsung_watch_name,
     common_offer_title, offer_qualifier_suffix, order_offer_configuration,
     samsung_a_model, samsung_a_offer_spelling, samsung_s_model, samsung_s_offer_spelling, samsung_charger_name,
@@ -1101,7 +1101,7 @@ class SyncService:
         render_options = {**options, "_request_only_keys": {item.key for item in request_only}}
         pages = render_blocks(
             selected, self.settings, render_options, closed=closed,
-            samsung_models=bool(getattr(self.publisher, "supports_samsung_models", False)),
+            model_catalog=bool(getattr(self.publisher, "supports_model_catalog", False)),
         )
         if not closed:
             rendered_rows = sum(content.count("<code>") for content in pages.values())
@@ -1113,12 +1113,14 @@ class SyncService:
         # Remember every observed page, including pages added automatically.
         # Keep missing/disabled pages in the order so they return to their slots.
         if not closed:
-            order = merge_physical_order(options.get("physical_order", []), physical_page_labels(pages))
+            order = published_page_order(pages, options.get("physical_order", []))
             price_sources = self.price_sources_snapshot(selected, render_options["_request_only_keys"], options, fresh_only=items is not None)
             if day != self.price_day():
                 await self.hide_previous_price_day()
                 return 0, 0
             self.state.set("publishing_price_day", day)
+        if not closed:
+            log.info("Публикация прайса: %d позиций в %d постах", len(selected), len(pages))
         changes = await self.publisher.publish(pages)
         if not closed and day != self.price_day():
             changes += await self.publisher.hide_existing()
@@ -1136,10 +1138,9 @@ class SyncService:
         update["published_price_sources"] = {"time": timestamp(), "day": day, "rows": [] if closed else price_sources}
         self.state.update(update)
         if not closed:
-            menu = self.state.get("samsung_menu", {})
-            menu_count = len(menu.get("messages", [])) if menu.get("binding") == self.publisher.binding() else 0
-            log.info("Прайс опубликован за %s: %d позиций, %d постов, страниц меню Samsung: %d, изменений: %d",
-                     day, len(selected), len(pages), menu_count, changes)
+            brands = len({entry["brand"] for entry in getattr(pages, "models", {}).values()})
+            log.info("Прайс опубликован за %s: %d позиций, %d постов, разделов с меню моделей: %d, изменений: %d",
+                     day, len(selected), len(pages), brands, changes)
         return len(selected), changes
 
     @staticmethod

@@ -34,7 +34,7 @@ class CatalogController(ChannelController):
         publisher = getattr(self.service, "publisher", None)
         pages = render_blocks(
             selected, self.service.settings, options,
-            samsung_models=bool(getattr(publisher, "supports_samsung_models", False)),
+            model_catalog=bool(getattr(publisher, "supports_model_catalog", False)),
         )
         return physical_page_labels(pages)
 
@@ -80,9 +80,7 @@ class CatalogController(ChannelController):
         known = self.known_blocks()
         # Every movement is saved immediately. An old control screen must use
         # the latest durable order, not a draft left open before another sync.
-        preferred = merge_physical_order(
-            self.service.options().get("physical_order", []), known
-        )
+        preferred = self._preferred_order(known)
         order = [name for name in preferred if name in known]
         return order
 
@@ -93,9 +91,7 @@ class CatalogController(ChannelController):
         forget its saved position; fill only the active slots with the new order
         with brand-new blocks initially placed above the saved slots.
         """
-        previous = merge_physical_order(
-            self.service.options().get("physical_order", []), active_order
-        )
+        previous = self._preferred_order(active_order)
 
         active_set = set(active_order)
         active_iter = iter(active_order)
@@ -110,6 +106,12 @@ class CatalogController(ChannelController):
             if name not in merged:
                 merged.append(name)
         return merged
+
+    def _preferred_order(self, known):
+        stored = self.service.options().get("physical_order", [])
+        if any(entry.get("brand") for entry in self.published_navigation() or []):
+            return list(dict.fromkeys([*stored, *known]))
+        return merge_physical_order(stored, known)
 
     async def show_order(self, chat_id, user_id, page=0, message_id=None, notice=""):
         order = self._draft_order(user_id)

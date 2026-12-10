@@ -2121,12 +2121,12 @@ def section_chunks(title, lines, limit=3200):
     return result or [{"title": title, "body": "", "part": 0}]
 
 
-def build_physical_message(sections, bundle=""):
+def build_physical_message(sections, bundle="", *, heading=""):
     if not sections:
         return ""
-    if len(sections) == 1 and not bundle:
+    if len(sections) == 1 and not bundle and not heading:
         section = sections[0]
-        heading = section["title"] if section.get("standalone") else physical_brand_label(section["title"])
+        heading = physical_brand_label(section["title"])
         if heading != section["title"]:
             return (
                 "<b>" + html.escape(heading) + "</b>\n\n"
@@ -2135,14 +2135,15 @@ def build_physical_message(sections, bundle=""):
             )
         return "<b>" + html.escape(section["title"]) + "</b>\n\n" + section["body"]
 
+    model_heading = bool(heading)
     titles = []
     for section in sections:
         if section["title"] not in titles:
             titles.append(section["title"])
 
-    if bundle:
+    if not heading and bundle:
         heading = iphone_bundle_header(bundle, titles)
-    else:
+    elif not heading:
         brands = []
         for title in titles:
             label = physical_brand_label(title)
@@ -2155,6 +2156,8 @@ def build_physical_message(sections, bundle=""):
     for section in sections:
         if section["title"] == previous_title:
             bodies[-1] += "\n" + section["body"]
+        elif model_heading and section["title"] == heading:
+            bodies.append(section["body"])
         else:
             bodies.append("<b>— " + html.escape(section["title"]) + " —</b>\n\n" + section["body"])
         previous_title = section["title"]
@@ -2162,12 +2165,12 @@ def build_physical_message(sections, bundle=""):
     return "<b>" + html.escape(heading) + "</b>\n\n" + "\n\n\n".join(bodies)
 
 
-def split_bundle_sections(sections, bundle, limit=3950):
+def split_bundle_sections(sections, bundle, limit=3950, *, heading=""):
     batches = []
     current = []
     for section in sections:
         candidate = current + [section]
-        if current and units(build_physical_message(candidate, bundle)) > limit:
+        if current and units(build_physical_message(candidate, bundle, heading=heading)) > limit:
             batches.append(current)
             current = [section]
         else:
@@ -2228,11 +2231,6 @@ def pack_physical_sections(sections, limit=3950):
     index = 0
     while index < len(sections):
         section = sections[index]
-        if section.get("standalone"):
-            flush_pending()
-            physical.append(("", [section]))
-            index += 1
-            continue
         bundle = iphone_bundle_key(section["title"])
         if bundle:
             flush_pending()
@@ -2325,6 +2323,7 @@ class PhysicalPages(OrderedDict):
     def __init__(self):
         super().__init__()
         self.labels = {}
+        self.models = {}
 
 
 def physical_page_labels(pages):
@@ -2332,6 +2331,18 @@ def physical_page_labels(pages):
     if all(key in labels for key in pages):
         return [labels[key] for key in pages]
     return physical_message_labels(list(pages.values()))
+
+
+def published_page_order(pages, previous):
+    labels = physical_page_labels(pages)
+    if not getattr(pages, "models", {}):
+        return merge_physical_order(previous, labels)
+    active = {label.casefold() for label in labels}
+    published = iter(labels)
+    distinct = {label.casefold(): label for label in previous}
+    order = [next(published) if key in active else label for key, label in distinct.items()]
+    order.extend(published)
+    return order
 
 
 def merge_physical_order(previous, current):
@@ -2439,16 +2450,110 @@ def tablet_layout_block(item):
     return model
 
 
-def render_blocks(items, settings, overrides=None, closed=False, *, samsung_models=False):
+def catalog_model(item, default_block):
+    """Return a display label and its catalog section, independent of price or storage."""
+    title = clean(FLAGS.sub("", display_title(item)))
+    iphone = iphone_model(title) if not item.accessory else ""
+    if iphone:
+        return "iPhone", iphone
+
+    brand = physical_brand_label(default_block)
+    if brand in {"DJI / Insta360", "Kodak / Fujifilm", "Harman Kardon / Bose"}:
+        match = re.match(r"^(DJI|Insta360|Kodak|Fujifilm|Instax|Harman Kardon|Bose)\b", title, re.I)
+        if match:
+            brand = {"insta360": "Insta360", "instax": "Fujifilm"}.get(match[1].lower(), match[1])
+    samsung = samsung_model_page(item)
+    if samsung:
+        return brand, samsung
+    pattern = (
+        r"^(?:Apple\s+)?(?:iPad(?:\s+(?:Air|Pro|mini))?(?:\s+\d{1,2}(?:\.\d+)?[\"″]?)?(?:\s+[AM]\d+)?|"
+        r"MacBook\s+(?:Air|Pro|Neo)(?:\s+\d{2})?(?:\s+(?:M\d+(?:\s+(?:Pro|Max))?|A18\s+Pro))?|"
+        r"AirPods(?:\s+(?:Pro|Max))?(?:\s+\d+)?|Apple Watch\s+(?:(?:Series|Ultra|SE)\s*\d*|\d+))\b"
+    )
+    match = re.match(pattern, title, re.I) if brand == "Apple" else None
+    if brand == "Samsung":
+        match = re.match(r"^Samsung (?:Tab\s+[AS]\d+(?:[+]|\s+(?:Ultra|Plus|Lite|FE))?|"
+                         r"Buds\s+\d+(?:\s+(?:Pro|FE))?|Watch\s+(?:Ultra(?:\s+2)?|[6-9](?:\s+Classic)?))",
+                         title, re.I)
+    if default_block == "Dyson":
+        model = dyson_model(title)
+        if model:
+            return brand, f"Dyson {model}"
+    if match:
+        return brand, match[0]
+    key = model_group_key(item)
+    if key != item.block.casefold() and title.casefold().startswith(key):
+        return brand, title[:len(key)]
+    return brand, default_block
+
+
+def render_model_catalog(items, settings, overrides, closed):
+    groups = {}
+    for item in items:
+        groups.setdefault(item.block, []).append(item)
+
+    brands = {}
+    for block in ordered_blocks(groups):
+        for item in sorted(groups[block], key=lambda item: item.title.casefold()):
+            brand, label = catalog_model(item, block)
+            layout = tablet_layout_block(item) if block in {"Huawei", "Xiaomi"} else samsung_network_block(item)
+            models = brands.setdefault(brand, {})
+            model = models.setdefault(label.casefold(), (label, {}))
+            model[1].setdefault(layout, []).append(item)
+
+    order = overrides.get("physical_order", [])
+    ranks = {clean(label).casefold(): i for i, label in enumerate(order)}
+    for label, rank in list(ranks.items()):
+        base = re.sub(r"\s+·\s+\d+$", "", label)
+        ranks[base] = min(rank, ranks.get(base, rank))
+
+    def model_rank(label):
+        return ranks.get(label.casefold(), len(order))
+
+    def brand_rank(brand):
+        saved = [
+            rank for label, rank in ranks.items()
+            if any(physical_brand_label(part).casefold() == brand.casefold() for part in label.split("•"))
+        ]
+        return min(saved + [model_rank(label) for label, _ in brands[brand].values()], default=len(order))
+
+    pages = PhysicalPages()
+    used_labels = set()
+    for brand in sorted(brands, key=brand_rank):
+        for label, blocks in sorted(brands[brand].values(), key=lambda model: model_rank(model[0])):
+            sections = []
+            if closed:
+                # Closed pages need no per-condition repetition.
+                sections.append({"title": label, "body": "Продажи закрыты"})
+            else:
+                for block, choices in blocks.items():
+                    lines = render_block_lines(block, choices, settings, overrides, samsung_model=brand == "Samsung")
+                    heading = block if block in {"CPO", "ASIS", *SAMSUNG_NETWORK_BLOCKS} else label
+                    sections.extend(section_chunks(heading, lines, limit=3400))
+            batches = split_bundle_sections(sections, "", heading=label)
+            for index, batch in enumerate(batches):
+                key = hashlib.sha256(f"model|{brand}|{label.casefold()}|{index}".encode()).hexdigest()[:16] + ":0"
+                button = label if not index else f"{label} · {index + 1}"
+                order_label = button
+                if order_label.casefold() in used_labels:
+                    order_label = f"{brand} · {button}"
+                used_labels.add(order_label.casefold())
+                pages[key] = build_physical_message(batch, heading=label)
+                pages.labels[key] = order_label
+                pages.models[key] = {"brand": brand, "label": button}
+    return pages
+
+
+def render_blocks(items, settings, overrides=None, closed=False, *, model_catalog=False):
     """Render logical sections, pack them, then order the real Telegram messages."""
     overrides = overrides or {}
+    if model_catalog:
+        return render_model_catalog(items, settings, overrides, closed)
     groups = OrderedDict()
     for item in items:
         block = item.block
         if not closed:
             block = tablet_layout_block(item) if block in {"Huawei", "Xiaomi"} else samsung_network_block(item)
-        if samsung_models and samsung_model_page(item):
-            block = samsung_block(item.title) or block
         groups.setdefault(block, []).append(item)
 
     # Old block_order contained parser-level names such as Mac mini, AirPods or
@@ -2457,20 +2562,9 @@ def render_blocks(items, settings, overrides=None, closed=False, *, samsung_mode
     names = ordered_blocks(groups, [])
     logical_sections = []
     for block in names:
-        page_groups = {}
-        for item in groups[block]:
-            title = samsung_model_page(item) if samsung_models else ""
-            page_groups.setdefault(title, []).append(item)
-        for title, block_items in page_groups.items():
-            lines = render_block_lines(
-                block, block_items, settings, overrides, closed=closed, samsung_model=bool(title)
-            )
-            chunk_limit = 1800 if physical_section_family(block) == "apple" else 3700 if title or block == "Samsung" else 3200
-            chunks = section_chunks(title or block, lines, limit=chunk_limit)
-            if title:
-                for chunk in chunks:
-                    chunk["standalone"] = True
-            logical_sections.extend(chunks)
+        lines = render_block_lines(block, groups[block], settings, overrides, closed=closed)
+        chunk_limit = 1800 if physical_section_family(block) == "apple" else 3700 if block == "Samsung" else 3200
+        logical_sections.extend(section_chunks(block, lines, limit=chunk_limit))
 
     built = []
     for bundle, sections in pack_physical_sections(logical_sections):
