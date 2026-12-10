@@ -9,7 +9,7 @@ from first_message_publisher import PinnedBotAPIPublisher
 from prices import iphone_bundle_key, physical_message_labels, physical_page_labels, physical_order_label
 
 
-CATALOG_TEXT = "🗂 КАТАЛОГ — выбери бренд\nСкопируй позицию вместе с ценой и пришли её менеджеру."
+CATALOG_TEXT = "🗂 КАТАЛОГ — выбери бренд или раздел\nСкопируй позицию вместе с ценой и пришли её менеджеру."
 MODEL_MENUS = "model_menus"
 MENU_PAGE_SIZE = 80
 

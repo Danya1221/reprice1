@@ -45,6 +45,27 @@ EXPECTED_BLOCKS = (
 
 
 class SupplierCategoryTests(unittest.TestCase):
+    def test_samsung_a_shorthand_and_other_reported_rows_leave_uncategorized_goods(self):
+        examples = (
+            ("A36 8/256 Lavender 🇦🇪", "Samsung A + S25", "Samsung A36"),
+            ("A07s 4/128 Black 🇷🇺", "Samsung A + S25", "Samsung A07s"),
+            ("A18 6/128 Silver 🇰🇿", "Samsung A + S25", "Samsung A18"),
+            ("A36 5G 8GB/256GB Lime 🇦🇪", "Samsung A + S25", "Samsung A36"),
+            ('Acer Nitro ANV15-52 15.6" Core 5 210H/RTX 4050/16GB/SSD 512', "Acer", "Acer Nitro"),
+            ("Монитор 27'' Nitro VG270UX1bmi, 2560x1440, IPS, 200Hz", "Acer", "Nitro VG270"),
+            ("5 Slim Digital 825GB (2116В) 🇬🇧", "PlayStation", "PlayStation 5 Slim Digital"),
+            ("GTA 6 🇦🇪", "Игры", "GTA 6"),
+            ("🔌HOCO QC3.0+TypeC 20W C97A White", "Аксессуары", "HOCO QC3.0"),
+        )
+        for title, block, description in examples:
+            with self.subTest(title=title):
+                result = parse_documents(["Xiaomi\n" + title + " — 27100"])
+                fresh = result.items[0]
+                cached = Item.from_dict({**fresh.to_dict(), "title": title, "block": "Товары"})
+                for item in (fresh, cached):
+                    self.assertEqual(item.block, block)
+                    self.assertIn(description, display_title(item))
+
     def test_device_bundle_details_do_not_put_complete_devices_in_accessories(self):
         examples = (
             ("15R 12/256 CPH2769 Mint (No Charger) 🇪🇺", "OnePlus", "Mint Breeze без зарядки"),

@@ -136,13 +136,13 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         original_ids = {entry["id"] for entry in self.state.get("published")["messages"].values()}
         items = self.items + parse_documents(["iPhone 18 256 Blue — 150000"]).items
         await service.render(items=items)
-        expected = ["Dyson", "Apple", "iPhone"]
+        expected = ["Другие бренды", "Apple", "iPhone"]
         manifest = self.state.get("published")["messages"]
         slots = sorted(manifest.values(), key=lambda entry: entry["id"])
         self.assertTrue(original_ids.issubset({entry["id"] for entry in slots}))
         self.assertEqual(physical_message_labels([entry["content"] for entry in slots]), expected)
         buttons = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
-        self.assertEqual([button["text"] for button in buttons], ["Dyson", "Apple", "iPhone"])
+        self.assertEqual([button["text"] for button in buttons], expected)
         iphone_menu = self.state.get("model_menus")["messages"][-1]
         self.assertEqual(buttons[-1]["url"], f"https://t.me/c/777/{iphone_menu['id']}")
         model_buttons = [button for row in iphone_menu["keyboard"] for button in row]
@@ -152,7 +152,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("iPhone 18", slots[-1]["content"])
         await service.render(items=items)
         buttons = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
-        self.assertEqual([button["text"] for button in buttons], ["Dyson", "Apple", "iPhone"])
+        self.assertEqual([button["text"] for button in buttons], expected)
 
     async def test_new_price_page_moves_catalog_to_end_without_notification(self):
         service = SyncService(None, Settings(send_delay=0), self.state)
@@ -533,9 +533,11 @@ Z Fold 7 12/256 Black — 120000"""]).items
         items = parse_documents(["""Samsung Galaxy A56 8/256 Black — 35000
 iPhone 17 256 Black — 60000
 Xiaomi 17 12/256 Black — 70000
+Xiaomi 17 12/256 White — 71000
 Samsung Galaxy S26 12/256 Black — 65000
 iPhone 18 256 Silver — 90000
-Xiaomi 17 Ultra 16/512 Black — 100000"""]).items
+Xiaomi 17 Ultra 16/512 Black — 100000
+Xiaomi 17 Ultra 16/512 White — 101000"""]).items
         published_count, _ = await service.render(items=items)
         self.assertEqual(published_count, len(items))
         navigation = self.state.get("published_navigation")["entries"]
@@ -573,11 +575,12 @@ Redmi Pad 2 4/64 LTE 9.7 Gray 🇷🇺 — 15700
 Redmi Pad 2 4/256 LTE 11Green 🇷🇺 — 20400
 TWS Soundcore Q21i NC Black — 2900
 TWS Soundcore R60i NC Blue — 3200
-TWS Soundcore Space 2 White — 6400''']).items
+TWS Soundcore Space 2 White — 6400
+TWS Soundcore Sport X20 White — 4800''']).items
         service = SyncService(None, Settings(), self.state)
         service.publisher = self.publisher
         count, _ = await service.render(items=items)
-        self.assertEqual(count, 8)
+        self.assertEqual(count, 9)
         published = self.state.get("published")["messages"]
         self.assertEqual(len(published), 2)
         by_brand = {page_title(entry["content"]): entry["content"] for entry in published.values()}
@@ -586,8 +589,33 @@ TWS Soundcore Space 2 White — 6400''']).items
             self.assertIn(value, redmi)
         for value in ("17 800", "17 900", "19 400"):
             self.assertNotIn(value, redmi)
-        for name in ("Soundcore Q21i", "Soundcore R60i", "Soundcore Space 2"):
+        for name in ("Soundcore Q21i", "Soundcore R60i", "Soundcore Space 2", "Soundcore Sport X20"):
             self.assertIn(name, by_brand["Anker"])
+
+    async def test_thin_brands_share_sections_and_short_models_need_no_extra_headings(self):
+        items = parse_documents(['''JBL Flip 7 Black — 8000
+JBL Flip 7 Blue — 8000
+TWS Soundcore Q21i NC Black — 2900
+TWS Soundcore R60i NC Blue — 3200
+Canon EOS R50 Black — 60000
+Garmin Forerunner 970 Soft Gold — 49000
+Samsung Galaxy A56 8/256 Black — 35000
+iPhone 17 256 Black — 60000''']).items
+        service = SyncService(None, Settings(), self.state)
+        service.publisher = self.publisher
+        count, _ = await service.render(items=items)
+        self.assertEqual(count, 8)
+        contents = {page_title(entry["content"]): entry["content"]
+                    for entry in self.state.get("published")["messages"].values()}
+        self.assertEqual(set(contents), {"Аудио", "Другие бренды", "Samsung", "iPhone"})
+        self.assertEqual(contents["Аудио"].count("<code>"), 4)
+        self.assertIn("JBL Flip 7", contents["Аудио"])
+        self.assertIn("Soundcore Q21i", contents["Аудио"])
+        self.assertNotIn("<b>—", contents["Аудио"])
+        navigation = self.state.get("published_navigation")["entries"]
+        audio = next(entry for entry in navigation if entry["brand"] == "Аудио")
+        self.assertEqual(set(audio["model_labels"]),
+                         {"JBL Flip 7", "Anker · TWS Soundcore Q21i", "Anker · TWS Soundcore R60i"})
 
     async def test_catalog_keeps_base_groups_compact_and_iphone_models_direct(self):
         items = parse_documents(["""iPhone 16 128 Black — 60000

@@ -44,6 +44,7 @@ def strip_price_status_suffix(value):
 ACCESSORY = re.compile(r"акс(?:ессуар|ис)|чехол|стекло|кабел[ья]|кабель|адаптер|[АA]dapter|переходник|зарядк|"
                        r"ремеш|бампер|case\b|charger\b|cable\b|"
                        r"^\s*Pencil\s*(?:\(|\d|Pro\b|Tips\b)|"
+                       r"^\s*(?:🔌\s*)?Hoco\s+(?:PD\s*\d+\s*W|QC\s*\d+(?:\.\d+)?)\b|"
                        r"\b(?:tempered\s+glass|screen\s+protector)\b|"
                        r"\bgadgess\b.*\bglass\b|^\s*(?:premium\s+)?corning\s+glass\b", re.I)
 DEVICE_NO_CHARGER = re.compile(
@@ -89,7 +90,14 @@ ACTIVE = re.compile(r"\bактив\w*|\bactive\b(?![\s-]+(?:band|strap|noise)\b)
 IPHONE = re.compile(r"\b(?:iphone|айфон)\s*:?\s*(\d{1,2}\s*(?:e\b|pro\s*max\b|pro\b|"
                     r"plus\b|mini\b|air\b|duo\b)?|air\b|duo\b|se(?:\s*\d)?)", re.I)
 SHORT_IPHONE = re.compile(r"^(\d{1,2}(?:e)?(?:\s+(?:pro\s+max|pro|plus|mini|air|duo))?)\s+(?=\d{1,4}\s*(?:gb|tb|гб|тб)?\b)", re.I)
+BARE_SAMSUNG_A = re.compile(
+    r"^A\s*(?:07s|18|36)\b(?=\s+(?:(?:[45]\s*[gг]|LTE)\s+)?"
+    r"\d{1,2}(?:\s*(?:GB|ГБ))?\s*/\s*\d{2,4}(?:\s*(?:GB|ГБ))?\b)", re.I,
+)
+PLAYSTATION_SHORTHAND = re.compile(r"^\s*5\s*(?:💿\s*)?(?:portal|дисковод|slim(?:\s+digital)?)\b", re.I)
 BRANDS = (
+    ("Acer", r"\bacer\b|^\s*(?:монитор\s+\S+\s+)?nitro\s+vg\d"),
+    ("Игры", r"^\s*GTA\s*(?:6|VI)\b"),
     ("Ray-Ban Meta", r"ray[\s-]?ban|wayfarer|skyler"),
     ("Oakley Meta", r"\boakley\b"),
     ("Oura Ring", r"\boura(?:\s+ring)?\b"),
@@ -986,7 +994,8 @@ def samsung_block(title):
     # Supplier often omits "Samsung" from every product row.
     if re.search(r"^(?:samsung\s+|galaxy\s+)?buds\s*[34]\b", plain, re.I):
         return "Samsung Buds"
-    if re.search(r"^(?:(?:samsung\s+)(?:galaxy\s+)?|galaxy\s+)a\s*\d{2,3}[a-z]?\b", plain, re.I) or re.search(r"^a\s*(?:17|27|37|57)\b", plain, re.I):
+    if (re.search(r"^(?:(?:samsung\s+)(?:galaxy\s+)?|galaxy\s+)a\s*\d{2,3}[a-z]?\b", plain, re.I)
+            or BARE_SAMSUNG_A.match(plain) or re.search(r"^a\s*(?:17|27|37|57)\b", plain, re.I)):
         return "Samsung A + S25"
     if re.search(r"^(?:samsung\s+|galaxy\s+)?s\s*25(?:\s*(?:fe|edge|ultra|\+|plus))?\b", plain, re.I):
         return "Samsung A + S25"
@@ -1071,7 +1080,7 @@ def product_block(title):
     plain = FLAGS.sub("", clean(title))
     if re.match(r"^\s*(?:hd|hs|ht)\s*\d{2}(?:[- ]?[a-z])?\b", plain, re.I):
         return "Dyson"
-    if re.match(r"^\s*5\s*(?:💿\s*)?(?:portal\b|дисковод\b)", plain, re.I):
+    if PLAYSTATION_SHORTHAND.match(plain):
         return "PlayStation"
     if re.search(r"\bpoco\b|^\s*x8\s+pro\s+max\b", plain, re.I):
         return "POCO"
@@ -1126,8 +1135,10 @@ def normal_title(title, context=""):
     # Explicit supplier shorthand must win over a preceding brand header.
     if re.match(r"^\s*(?:hd|hs|ht)\s*\d{2}(?:[- ]?[a-z])?\b", FLAGS.sub("", title), re.I):
         title = "Dyson " + title
-    elif re.match(r"^\s*5\s*(?:💿\s*)?(?:portal\b|дисковод\b)", FLAGS.sub("", title), re.I):
+    elif PLAYSTATION_SHORTHAND.match(FLAGS.sub("", title)):
         title = "PlayStation " + title
+    elif BARE_SAMSUNG_A.match(FLAGS.sub("", title).strip()):
+        title = "Samsung " + title
     if re.search(r"\bTab\s+A\s*11\b", title, re.I):
         title = re.sub(r"\bSM-(X\d{3}[A-Z0-9]*)\b", r"\1", title, flags=re.I)
     title = re.sub(r"\bSM-[A-Za-z0-9/]+\b", "", title, flags=re.I)
@@ -2221,14 +2232,17 @@ def build_physical_message(sections, bundle="", *, heading=""):
 
     bodies = []
     previous_title = None
+    previous_compact = False
     for section in sections:
-        if section["title"] == previous_title:
+        compact = bool(section.get("compact"))
+        if section["title"] == previous_title or (compact and previous_compact):
             bodies[-1] += "\n" + section["body"]
-        elif model_heading and section["title"] == heading:
+        elif compact or (model_heading and section["title"] == heading):
             bodies.append(section["body"])
         else:
             bodies.append("<b>— " + html.escape(section["title"]) + " —</b>\n\n" + section["body"])
         previous_title = section["title"]
+        previous_compact = compact
     # Three newlines = a visible empty line between logical sections.
     return "<b>" + html.escape(heading) + "</b>\n\n" + "\n\n\n".join(bodies)
 
@@ -2406,11 +2420,8 @@ def published_page_order(pages, previous):
     if not getattr(pages, "models", {}):
         return merge_physical_order(previous, labels)
     active = {label.casefold() for label in labels}
-    published = iter(labels)
     distinct = {label.casefold(): label for label in previous}
-    order = [next(published) if key in active else label for key, label in distinct.items()]
-    order.extend(published)
-    return order
+    return labels + [label for key, label in distinct.items() if key not in active]
 
 
 def merge_physical_order(previous, current):
@@ -2552,9 +2563,64 @@ def catalog_model(item, default_block):
     if match:
         return brand, match[0]
     key = model_group_key(item)
-    if key != item.block.casefold() and title.casefold().startswith(key):
-        return brand, title[:len(key)]
+    if key != item.block.casefold():
+        match = re.search(r"(?<!\w)" + re.escape(key), title, re.I)
+        if match:
+            return brand, title[:match.end()]
     return brand, default_block
+
+
+CATALOG_DEDICATED_BRANDS = {"iPhone", "Samsung", "Apple", "Аксессуары", "Товары", "CPO", "ASIS"}
+CATALOG_SMALL_BRAND_SECTIONS = {
+    "Аудио": {"Bang & Olufsen", "Bose", "Bowers & Wilkins", "Harman Kardon",
+              "JBL", "Marshall", "Rode", "Sennheiser", "Sonos", "Soundcore"},
+    "Фото и видео": {"Canon", "DJI", "Fujifilm", "GoPro", "Insta360", "Kodak"},
+    "Часы и браслеты": {"Amazfit", "COROS", "Garmin", "Oura Ring"},
+    "Игры и консоли": {"Игры", "Meta Quest", "Nintendo", "PlayStation", "Steam", "Xbox"},
+    "Бытовая техника": {"Dreame", "Dyson", "Laifen", "Miele", "Roborock"},
+    "Смартфоны и планшеты": {"Honor", "Huawei", "Infinix", "Nothing", "Nubia", "OnePlus", "OPPO",
+                              "POCO", "Realme", "Redmi", "Tecno", "Vivo", "Xiaomi"},
+}
+CATALOG_SMALL_BRAND_LIMIT = 3
+
+
+def compact_catalog_sections(ordered_brands, brands, counts):
+    categories = {
+        brand.casefold(): section for section, members in CATALOG_SMALL_BRAND_SECTIONS.items() for brand in members
+    }
+    other = "Другие бренды"
+    choices = {}
+    totals = {}
+    for brand in ordered_brands:
+        if brand not in CATALOG_DEDICATED_BRANDS and counts[brand] <= CATALOG_SMALL_BRAND_LIMIT:
+            section = categories.get(brand.casefold(), other)
+            if brand == "Anker" and all("soundcore" in model for model in brands[brand]):
+                section = "Аудио"
+        else:
+            section = brand
+        choices[brand] = section
+        totals[section] = totals.get(section, 0) + counts[brand]
+    grouped = {}
+    for brand, section in choices.items():
+        if section != brand and totals[section] <= CATALOG_SMALL_BRAND_LIMIT:
+            section = other
+        grouped.setdefault(section, []).append(brand)
+    return grouped
+
+
+def compact_brand_batches(sections, heading, *, closed=False):
+    limit = 3850
+    batches = split_bundle_sections(sections, "", limit=limit, heading=heading)
+    if not closed and len(batches) > 1:
+        previous, last = batches[-2:]
+        # If the last page has just a handful of rows, move a complete
+        # model section from the preceding page when both still fit.
+        if len(previous) > 1 and sum(section["body"].count("<code>") for section in last) <= 3:
+            candidate = [previous[-1], *last]
+            remaining_rows = sum(section["body"].count("<code>") for section in previous[:-1])
+            if remaining_rows > 3 and units(build_physical_message(candidate, heading=heading)) <= limit:
+                last.insert(0, previous.pop())
+    return batches
 
 
 def render_model_catalog(items, settings, overrides, closed):
@@ -2563,11 +2629,13 @@ def render_model_catalog(items, settings, overrides, closed):
         groups.setdefault(item.block, []).append(item)
 
     brands = {}
+    counts = {}
     for block in ordered_blocks(groups):
         for item in sorted(groups[block], key=lambda item: item.title.casefold()):
             brand, label = catalog_model(item, block)
             layout = tablet_layout_block(item) if block in {"Huawei", "Xiaomi"} else samsung_network_block(item)
             models = brands.setdefault(brand, {})
+            counts[brand] = counts.get(brand, 0) + 1
             model = models.setdefault(label.casefold(), (label, {}))
             model[1].setdefault(layout, []).append(item)
 
@@ -2588,33 +2656,43 @@ def render_model_catalog(items, settings, overrides, closed):
         return min(saved + [model_rank(label) for label, _ in brands[brand].values()], default=len(order))
 
     pages = PhysicalPages()
-    for brand in sorted(brands, key=brand_rank):
+    grouped_brands = compact_catalog_sections(sorted(brands, key=brand_rank), brands, counts)
+
+    def section_rank(entry):
+        name, members = entry
+        return ranks.get(name.casefold(), min(map(brand_rank, members)))
+
+    for section, section_brands in sorted(grouped_brands.items(), key=section_rank):
         brand_sections = []
-        for label, blocks in sorted(brands[brand].values(), key=lambda model: model_rank(model[0])):
-            sections = []
-            if closed:
-                # Closed pages need no per-condition repetition.
-                sections.append({"title": label, "body": "Продажи закрыты"})
-            else:
+        for brand in section_brands:
+            for label, blocks in sorted(brands[brand].values(), key=lambda model: model_rank(model[0])):
+                if closed:
+                    brand_sections.append({"title": label, "body": "Продажи закрыты", "compact": True})
+                    continue
+                sections = []
                 for block, choices in blocks.items():
                     lines = render_block_lines(block, choices, settings, overrides, samsung_model=brand == "Samsung")
                     heading = block if block in {"CPO", "ASIS", *SAMSUNG_NETWORK_BLOCKS} else label
                     sections.extend(section_chunks(heading, lines, limit=3300))
-            for batch in split_bundle_sections(sections, "", limit=3500, heading=label):
-                body = build_physical_message(batch, heading=label).split("\n\n", 1)[1]
-                brand_sections.append({"title": label, "body": body})
+                compact = sum(map(len, blocks.values())) <= CATALOG_SMALL_BRAND_LIMIT
+                menu_label = label
+                if section != brand and not label.casefold().startswith(brand.casefold()):
+                    menu_label = f"{brand} · {label}"
+                for batch in split_bundle_sections(sections, "", limit=3500, heading=label):
+                    body = build_physical_message(batch, heading=label).split("\n\n", 1)[1]
+                    brand_sections.append({"title": menu_label, "body": body, "compact": compact})
 
         occurrences = {}
-        for index, batch in enumerate(split_bundle_sections(brand_sections, "", limit=3850, heading=brand)):
-            key = hashlib.sha256(f"brand|{brand.casefold()}|{index}".encode()).hexdigest()[:16] + ":0"
-            order_label = brand if not index else f"{brand} · {index + 1}"
+        for index, batch in enumerate(compact_brand_batches(brand_sections, section, closed=closed)):
+            key = hashlib.sha256(f"brand|{section.casefold()}|{index}".encode()).hexdigest()[:16] + ":0"
+            order_label = section if not index else f"{section} · {index + 1}"
             model_labels = []
             for title in dict.fromkeys(section["title"] for section in batch):
                 count = occurrences[title] = occurrences.get(title, 0) + 1
                 model_labels.append(title if count == 1 else f"{title} · {count}")
-            pages[key] = build_physical_message(batch, heading=brand)
+            pages[key] = build_physical_message(batch, heading=section)
             pages.labels[key] = order_label
-            pages.models[key] = {"brand": brand, "label": order_label, "model_labels": model_labels}
+            pages.models[key] = {"brand": section, "label": order_label, "model_labels": model_labels}
     return pages
 
 
