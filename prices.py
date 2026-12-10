@@ -47,6 +47,11 @@ ACCESSORY = re.compile(r"акс(?:ессуар|ис)|чехол|стекло|к�
                        r"^\s*(?:🔌\s*)?Hoco\s+(?:PD\s*\d+\s*W|QC\s*\d+(?:\.\d+)?)\b|"
                        r"\b(?:tempered\s+glass|screen\s+protector)\b|"
                        r"\bgadgess\b.*\bglass\b|^\s*(?:premium\s+)?corning\s+glass\b", re.I)
+XIAOMI_CHARGING_ACCESSORY = re.compile(
+    r"^(?:🔌\ufe0f?\s*)?Xiaomi\s+(?:"
+    r"\d+\s*(?:W|Вт)\s+HyperCharge\s+(?:Combo|Charger|Adapter)\b|"
+    r"USB\s+Type[- ]?C\s+to\s+(?:USB\s+)?Type[- ]?C\s+\d+(?:[.,]\d+)?\s*(?:m|м)\b)", re.I,
+)
 DEVICE_NO_CHARGER = re.compile(
     r"(?:\(\s*)?(?:без\s+(?:зарядки|зарядного\s+устройства|адаптера(?:\s+питания)?)|"
     r"\b(?:without|no|w/o)\s+(?:a\s+)?(?:charger|power\s+adapter|charging\s+brick))\b(?:\s*\))?", re.I,
@@ -828,7 +833,7 @@ def is_accessory(title):
         title = DEVICE_NO_CHARGER.sub(" ", title)
         if re.search(r"\b(?:MatePad|Pad|Tab|iPad)\b", title, re.I):
             title = re.sub(TABLET_CASE_INCLUDED + "|" + TABLET_NO_CASE, " ", title, flags=re.I)
-    return bool(ACCESSORY.search(title))
+    return bool(ACCESSORY.search(title) or XIAOMI_CHARGING_ACCESSORY.match(FLAGS.sub("", title).strip()))
 
 
 def strip_decoration(text):
@@ -1888,6 +1893,9 @@ def display_title(item):
         if SIM_LABELS.get(item.sim):
             title += " " + SIM_LABELS[item.sim]
     title = re.sub(r"^(?:(?:🔌|🥷|📱|📦|🎧|⌚|🔥|✅)\ufe0f?\s*)+", "", title)
+    title = re.sub(r"(?<=\s)[🔈🔉🔊]\ufe0f?\s*(?=Sound\s+Speaker\b)", "", title, flags=re.I)
+    if XIAOMI_CHARGING_ACCESSORY.match(title) and title.count(")") > title.count("("):
+        title = re.sub(r"\)(?=\s*(?:" + FLAGS.pattern + r"\s*)*$)", "", title, count=1)
     return clean(title)
 
 
@@ -2060,7 +2068,8 @@ def xiaomi_item_sort(item):
     return (0, natural, storage, ram, title.casefold())
 
 
-def render_block_lines(block, block_items, settings, overrides, closed=False, *, samsung_model=False):
+def render_block_lines(block, block_items, settings, overrides, closed=False, *,
+                       samsung_model=False, show_tablet_headings=True):
     if closed:
         return ["Продажи закрыты"]
 
@@ -2136,7 +2145,7 @@ def render_block_lines(block, block_items, settings, overrides, closed=False, *,
             return (SIM_ORDER.get(item.sim, 99), 0, sorter(item))
 
         for item in sorted(status_items, key=full_sort):
-            if tablet_groups and tablet_groups[item] != last_tablet_group:
+            if show_tablet_headings and tablet_groups and tablet_groups[item] != last_tablet_group:
                 last_tablet_group = tablet_groups[item]
                 network, bundles, matte = last_tablet_group
                 labels = [TABLET_NETWORK_LABELS[network], *bundles]
@@ -2750,8 +2759,11 @@ def render_model_catalog(items, settings, overrides, closed):
                     continue
                 sections = []
                 for block, choices in blocks.items():
-                    lines = render_block_lines(block, choices, settings, overrides, samsung_model=brand == "Samsung")
-                    heading = block if block in {"CPO", "ASIS", *SAMSUNG_NETWORK_BLOCKS} else label
+                    lines = render_block_lines(
+                        block, choices, settings, overrides, samsung_model=brand == "Samsung",
+                        show_tablet_headings=False,
+                    )
+                    heading = block if block in {"CPO", "ASIS", "Samsung Watch Bluetooth", "Samsung Watch LTE"} else label
                     sections.extend(section_chunks(heading, lines, limit=3300))
                 compact = sum(map(len, blocks.values())) <= CATALOG_SMALL_BRAND_LIMIT
                 menu_label = label

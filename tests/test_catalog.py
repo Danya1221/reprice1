@@ -657,6 +657,35 @@ Sony WH-1000XM6 P.Silver дефект коробки — 24 300''']).items
         root = [button["text"] for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
         self.assertEqual(set(root), set(expected))
 
+    async def test_xiaomi_connectivity_stays_in_tablet_rows_and_charging_items_are_accessories(self):
+        items = parse_documents(['''Xiaomi Pad Mini 12/512 Gray 🇪🇺 — 43 000
+Xiaomi Power Bank 3 10000 2USB Silver PB100DZM — 2 200
+Xiaomi 🔉Sound Speaker Outdoor 30W 🇷🇺 — 3 000
+Xiaomi 17T 12/256 Black 🇪🇺 — 43 400
+Xiaomi Pad 8 11.2" 8/256 Wi-Fi Blue 🇪🇺 — 38 300
+Xiaomi Pad 8 11.2" 8/256 Wi-Fi Green 🇪🇺 — 38 300
+Xiaomi 18 Pro Max 5G 12/256 Black 🇷🇺 — 109 400
+🔌Xiaomi 120W HyperCharge Combo MDY-13-EE — 2 800
+🔌Xiaomi 90W HyperCharge Combo MDY-15-EK) — 2 400
+🔌Xiaomi USB Type-C to Type-C 1.5m — 1 300''']).items
+        service = SyncService(None, Settings(), self.state)
+        service.publisher = self.publisher
+        self.assertEqual((await service.render(items=items))[0], 10)
+        contents = {page_title(entry["content"]): entry["content"]
+                    for entry in self.state.get("published")["messages"].values()}
+        xiaomi = contents["Xiaomi"]
+        accessories = contents["Аксессуары"]
+        self.assertNotIn("<b>Wi-Fi</b>", xiaomi)
+        self.assertNotIn("Связь не указана", xiaomi)
+        self.assertIn("Wi-Fi Blue", xiaomi)
+        self.assertIn("Wi-Fi Green", xiaomi)
+        self.assertIn("Xiaomi Pad Mini 12/512 Gray", xiaomi)
+        self.assertIn("Xiaomi Sound Speaker Outdoor", xiaomi)
+        for code in ("MDY-13-EE", "MDY-15-EK", "USB Type-C to Type-C"):
+            self.assertIn(code, accessories)
+            self.assertNotIn(code, xiaomi)
+        self.assertNotIn("MDY-15-EK)", accessories)
+
     async def test_catalog_keeps_base_groups_compact_and_iphone_models_direct(self):
         items = parse_documents(["""iPhone 16 128 Black — 60000
 iPhone 16 Plus 128 Black — 70000
