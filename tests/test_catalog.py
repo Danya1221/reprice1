@@ -136,7 +136,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         original_ids = {entry["id"] for entry in self.state.get("published")["messages"].values()}
         items = self.items + parse_documents(["iPhone 18 256 Blue — 150000"]).items
         await service.render(items=items)
-        expected = ["Другие бренды", "Apple", "iPhone"]
+        expected = ["Бытовая техника", "Apple", "iPhone"]
         manifest = self.state.get("published")["messages"]
         slots = sorted(manifest.values(), key=lambda entry: entry["id"])
         self.assertTrue(original_ids.issubset({entry["id"] for entry in slots}))
@@ -145,9 +145,13 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([button["text"] for button in buttons], expected)
         iphone_menu = self.state.get("model_menus")["messages"][-1]
         self.assertEqual(buttons[-1]["url"], f"https://t.me/c/777/{iphone_menu['id']}")
-        model_buttons = [button for row in iphone_menu["keyboard"] for button in row]
+        model_buttons = [button for row in iphone_menu["keyboard"][:-1] for button in row]
         self.assertEqual([button["text"] for button in model_buttons], ["17", "18"])
         self.assertEqual({button["url"] for button in model_buttons}, {f"https://t.me/c/777/{slots[-1]['id']}"})
+        catalog = self.state.get("catalog")["messages"][0]
+        self.assertEqual(iphone_menu["keyboard"][-1], [{
+            "text": "‹ К каталогу", "url": f"https://t.me/c/777/{catalog['id']}",
+        }])
         self.assertIn("iPhone 17", slots[-1]["content"])
         self.assertIn("iPhone 18", slots[-1]["content"])
         await service.render(items=items)
@@ -173,6 +177,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("КАТАЛОГ" in p["text"] for p in sends))
         self.assertTrue(any(method == "deleteMessage" and p.get("message_id") == catalog_id
                             for method, p in self.publisher.calls))
+        for menu in self.state.get("model_menus")["messages"]:
+            self.assertEqual(menu["keyboard"][-1], [{
+                "text": "‹ К каталогу", "url": f"https://t.me/c/777/{new_catalog_id}",
+            }])
         self.publisher.calls.clear()
         await service.render(items=items)
         self.assertFalse(any(method == "sendMessage" for method, _ in self.publisher.calls))
@@ -490,7 +498,7 @@ Z Fold 7 12/256 Black — 120000"""]).items
         root = self.catalog_edit()["reply_markup"]["inline_keyboard"]
         self.assertEqual(root, [[{"text": "Samsung", "url": menu_link}]])
         manifest = self.state.get("published")["messages"]
-        buttons = {button["text"]: button["url"] for row in menu["keyboard"] for button in row}
+        buttons = {button["text"]: button["url"] for row in menu["keyboard"][:-1] for button in row}
         self.assertTrue({"Galaxy A56", "Galaxy Z Fold 7", "Galaxy S26 Ultra",
                          "Galaxy S26", "Galaxy S26 · 2"} <= buttons.keys())
         self.assertEqual(set(buttons.values()), {f"https://t.me/c/777/{row['id']}" for row in manifest.values()})
@@ -552,7 +560,7 @@ Xiaomi 17 Ultra 16/512 White — 101000"""]).items
         self.assertLess(max(menu["id"] for menu in menus), min(entry["message_id"] for entry in navigation))
         self.assertEqual([entry["message_id"] for entry in navigation], sorted(entry["message_id"] for entry in navigation))
         for index, menu in enumerate(menus):
-            links = {button["url"] for row in menu["keyboard"] for button in row}
+            links = {button["url"] for row in menu["keyboard"][:-1] for button in row}
             entry = navigation[index]
             self.assertEqual(links, {f"https://t.me/c/777/{entry['message_id']}"})
             post = self.state.get("published")["messages"][entry["page_key"]]
@@ -607,7 +615,7 @@ iPhone 17 256 Black — 60000''']).items
         self.assertEqual(count, 8)
         contents = {page_title(entry["content"]): entry["content"]
                     for entry in self.state.get("published")["messages"].values()}
-        self.assertEqual(set(contents), {"Аудио", "Другие бренды", "Samsung", "iPhone"})
+        self.assertEqual(set(contents), {"Аудио", "Фото и видео", "Часы и носимые устройства", "Samsung", "iPhone"})
         self.assertEqual(contents["Аудио"].count("<code>"), 4)
         self.assertIn("JBL Flip 7", contents["Аудио"])
         self.assertIn("Soundcore Q21i", contents["Аудио"])
@@ -616,6 +624,38 @@ iPhone 17 256 Black — 60000''']).items
         audio = next(entry for entry in navigation if entry["brand"] == "Аудио")
         self.assertEqual(set(audio["model_labels"]),
                          {"JBL Flip 7", "Anker · TWS Soundcore Q21i", "Anker · TWS Soundcore R60i"})
+
+    async def test_previously_miscellaneous_brands_use_specific_sections(self):
+        items = parse_documents(['''Baseus PicoGo AM31 5000 🇷🇺 — 2 500
+Baseus PowerBank 6000 🇷🇺 — 2 500
+COROS Heart Rate Monitor HR31 lime 🇬🇧 — 9 500
+Oura Ring Ring 5 Gold 7 (открыто) 🇦🇪 — 65 500
+70mai Dash Cam A200 Set 🇷🇺 — 6 500
+Amazon Kindle Colorsoft Signature Edition (12th Gen, 2024) 16GB Metallic Black — 21 800
+Infinix Hot 70 8/256 Black 🇷🇺 — 21 800
+SilverStone F1 Hybrid UNO Sport Wi-Fi 🇷🇺 — 14 500
+Sony WH-1000XM5 Black 🇦🇪 — 18 200
+Sony WH-1000XM5 Silver 🇦🇪 — 18 200
+Sony WH-1000XM6 P.Silver дефект коробки — 24 300''']).items
+        service = SyncService(None, Settings(), self.state)
+        service.publisher = self.publisher
+        self.assertEqual((await service.render(items=items))[0], 11)
+        contents = {page_title(entry["content"]): entry["content"]
+                    for entry in self.state.get("published")["messages"].values()}
+        expected = {
+            "Аксессуары": ("Baseus PicoGo AM31", "Baseus Power Bank 6000"),
+            "Часы и носимые устройства": ("COROS Heart Rate Monitor HR31 Lime", "Oura Ring 5 Gold 7 (открыто)"),
+            "Автоэлектроника": ("70mai Dash Cam A200", "SilverStone F1 Hybrid UNO"),
+            "Электронные книги": ("Kindle Colorsoft",),
+            "Смартфоны и планшеты": ("Infinix Hot 70",),
+            "Аудио": ("Sony WH-1000XM5", "дефект коробки"),
+        }
+        self.assertEqual(set(contents), set(expected))
+        for section, titles in expected.items():
+            for title in titles:
+                self.assertIn(title, contents[section])
+        root = [button["text"] for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
+        self.assertEqual(set(root), set(expected))
 
     async def test_catalog_keeps_base_groups_compact_and_iphone_models_direct(self):
         items = parse_documents(["""iPhone 16 128 Black — 60000

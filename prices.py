@@ -95,6 +95,13 @@ BARE_SAMSUNG_A = re.compile(
     r"\d{1,2}(?:\s*(?:GB|ГБ))?\s*/\s*\d{2,4}(?:\s*(?:GB|ГБ))?\b)", re.I,
 )
 PLAYSTATION_SHORTHAND = re.compile(r"^\s*5\s*(?:💿\s*)?(?:portal|дисковод|slim(?:\s+digital)?)\b", re.I)
+GARMIN_MODEL = re.compile(
+    r"^(?:f[eēé]nix|Forerunner|Enduro|Venu|Vivoactive|Epix|Instinct)\s+(?:Pro\s+)?(?:Gen\s+)?\d", re.I,
+)
+GARMIN_PART = r"010\s*[-–—]\s*[A-Z0-9]{5}\s*[-–—]\s*[A-Z0-9]{2}"
+GARMIN_ARTICLE = re.compile(r"\b" + GARMIN_PART + r"\b", re.I)
+GARMIN_ARTICLE_LABEL = r"(?:арт(?:икул)?\.?|sku|part\s*(?:number|no)\.?)\s*[:№#]?\s*"
+GARMIN_ARTICLE_FRAGMENT = re.compile(r"\(?\s*(?:" + GARMIN_ARTICLE_LABEL + r")?\b(" + GARMIN_PART + r")\b\s*\)?", re.I)
 BRANDS = (
     ("Acer", r"\bacer\b|^\s*(?:монитор\s+\S+\s+)?nitro\s+vg\d"),
     ("Игры", r"^\s*GTA\s*(?:6|VI)\b"),
@@ -141,7 +148,7 @@ BRANDS = (
     ("Vivo", r"\bvivo\b|\biqoo\b"),
     ("Nothing", r"\bnothing\b|\bcmf\b"),
     ("Nubia", r"\bnubia\b|red\s*magic"),
-    ("Garmin", r"\bgarmin\b"),
+    ("Garmin", r"\bgarmin\b|" + GARMIN_MODEL.pattern),
     ("GoPro", r"\bgopro\b|^\s*hero\s*\d{1,2}\s+black\b"),
     ("Marshall", r"\bmarshall\b"),
     ("Anker", r"\banker\b|\bsoundcore\b"),
@@ -268,6 +275,35 @@ def offer_market_parts(title):
             if not flags:
                 flags.append(flag)
     return bare, flags
+
+
+def garmin_product(title):
+    plain = strip_decoration(FLAGS.sub(" ", title))
+    return bool(re.match(r"^Garmin\b", plain, re.I) or GARMIN_MODEL.match(plain))
+
+
+def garmin_article(text):
+    codes = {clean(match[0]).replace(" ", "").replace("–", "-").replace("—", "-").upper()
+             for match in GARMIN_ARTICLE.finditer(text)}
+    return next(iter(codes)) if len(codes) == 1 else ""
+
+
+def with_garmin_article(title, article):
+    return f"{title} (арт. {article})" if article and not GARMIN_ARTICLE.search(title) else title
+
+
+def garmin_name(title):
+    article = garmin_article(title)
+    if article:
+        title = GARMIN_ARTICLE_FRAGMENT.sub(" ", title)
+    title = re.sub(r"^Garmin\s+f[eēé]nix\b", "Garmin Fenix", title, flags=re.I)
+    title = re.sub(r"^(Garmin Fenix \d+)\s+pro\b", r"\1 Pro", title, flags=re.I)
+    title = re.sub(r"\b(in\s*reach|balck|solar)\b",
+                   lambda match: {"inreach": "inReach", "balck": "Black", "solar": "Solar"}[
+                       re.sub(r"\s+", "", match[0].lower())],
+                   title, flags=re.I)
+    title = re.sub(r"\b(\d{2})\s*(?:mm|мм)\b", r"\1 mm", title, flags=re.I)
+    return with_garmin_article(clean(title), article)
 
 
 SAMSUNG_S_OFFER_CODES = {
@@ -425,7 +461,7 @@ def samsung_watch_name(title):
 
 
 OFFER_COLOUR = (r"(?:(?:light|dark|sky|jet|space|rose|ice|deep|titanium)\s+)?"
-                r"(?:black|white|gray|silver|graphite|purple|violet|mint|blue|cyan|green|gold|red|orange|pink|beige|cream|navy|lilac|brown)")
+                r"(?:black|white|gray|silver|graphite|purple|violet|mint|blue|cyan|green|gold|red|orange|pink|beige|cream|navy|lilac|brown|lime)")
 OFFER_CONFIGURATION_FIELD = re.compile(
     r"\b(?:(?P<memory>\d{1,2}/(?:\d{1,4}TB|\d{2,4})|64|128|256|512|[12]TB)"
     r"|(?P<network>Wi-Fi|LTE|5G)|(?P<colour>" + OFFER_COLOUR + r"))\b", re.I,
@@ -471,6 +507,8 @@ def common_offer_title(title, *, accessory=False):
     title, markets = offer_market_parts(title)
     title = re.sub(r"(?<=[a-z0-9])(?=дефект\s+коробки\b)", " ", title, flags=re.I)
     title = re.sub(r"^(Apple|Samsung|Xiaomi|Google|Huawei|Dyson|Sony|Honor|Garmin)\s+\1\b", r"\1", title, flags=re.I)
+    title = re.sub(r"^Oura\s+(?:Ring\s+){2,}(?=\d)", "Oura Ring ", title, flags=re.I)
+    title = re.sub(r"\bPower\s*Bank\b", "Power Bank", title, flags=re.I)
     title = re.sub(r"\bblaсk\b", "Black", title, flags=re.I)  # Cyrillic с in a Latin colour
     title = standard_colour_case(offer_color_spelling(title))
     title = re.sub(r"\b(?:цвет|colou?r)\s*[:=]\s*(?=" + OFFER_COLOUR + r"\b)", "", title, flags=re.I)
@@ -495,6 +533,8 @@ def common_offer_title(title, *, accessory=False):
                 title = INACTIVE.sub("Не активирован", title)
             elif activation_state(title) == "active":
                 title = ACTIVE.sub("Актив", title)
+    if garmin_product(title):
+        title = garmin_name(title)
     return clean(title + " " + " ".join(dict.fromkeys(markets)))
 
 
@@ -812,6 +852,13 @@ def amount_value(value):
 
 def split_price(line, default_currency):
     original = strip_decoration(line)
+    article = ""
+    if (match := GARMIN_ARTICLE_FRAGMENT.search(original)) and not original[match.end():].strip():
+        if match.start() == 0:
+            return None
+        if garmin_product(original):
+            article = garmin_article(match[0])
+            original = original[:match.start()].rstrip()
     original, trailing_note = strip_price_status_suffix(original)
     if UNAVAILABLE.search(original) or IPHONE.fullmatch(original):
         return None
@@ -840,7 +887,7 @@ def split_price(line, default_currency):
     if flags:
         title += " " + flags
     currency = currency_name(match["currency"] or match["prefix"], default_currency)
-    return title, amount, currency
+    return with_garmin_article(title, article), amount, currency
 
 
 def sim_type(text):
@@ -1132,6 +1179,8 @@ def normal_title(title, context=""):
     title = strip_decoration(APPLE_WARRANTY_NOTICE.sub("", strip_decoration(title)))
     context = APPLE_WARRANTY_NOTICE.sub("", strip_decoration(context))
     title = xiaomi_supplier_name(title, context)
+    if GARMIN_MODEL.match(FLAGS.sub("", title).strip()):
+        title = "Garmin " + title
     # Explicit supplier shorthand must win over a preceding brand header.
     if re.match(r"^\s*(?:hd|hs|ht)\s*\d{2}(?:[- ]?[a-z])?\b", FLAGS.sub("", title), re.I):
         title = "Dyson " + title
@@ -1275,11 +1324,17 @@ def _price_lines_with_priority(documents, document_priorities=None):
     """Join split rows without losing the timestamp of either part."""
     pending = None
     pending_priority = None
+    pending_article = ""
+    joined_price = False
     for index, document in enumerate(documents):
         priority = document_priorities[index] if document_priorities is not None else (index,)
         for raw in document.splitlines():
             line = strip_decoration(raw)
             if not line:
+                continue
+            if GARMIN_ARTICLE_FRAGMENT.fullmatch(line):
+                if pending and garmin_product(pending):
+                    pending_article = garmin_article(line)
                 continue
             # An article on its own is metadata, never a product with a price.
             # Its final hyphenated component can otherwise look like a price.
@@ -1294,19 +1349,20 @@ def _price_lines_with_priority(documents, document_priorities=None):
                 line = re.sub(r"\b(?:от|from)\s*1\s*(?:шт|штук|pcs)\b", "", line, flags=re.I)
             candidate = FLAGS.sub("", line).strip(" —-–=:•")
             candidate, _ = strip_price_status_suffix(candidate)
-            if pending and PRICE.fullmatch(candidate) and not UNAVAILABLE.search(line):
+            if pending and not joined_price and PRICE.fullmatch(candidate) and not UNAVAILABLE.search(line):
                 flags = " ".join(FLAGS.findall(line))
-                yield (pending + (" " + flags if flags and flags not in pending else "") + " — " + candidate,
-                       max(pending_priority, priority))
-                pending = None
-                pending_priority = None
+                pending = pending + (" " + flags if flags and flags not in pending else "") + " — " + candidate
+                pending_priority = max(pending_priority, priority)
+                joined_price = True
             else:
                 if pending is not None:
-                    yield pending, pending_priority
+                    yield with_garmin_article(pending, pending_article), pending_priority
                 pending = line
                 pending_priority = priority
+                pending_article = ""
+                joined_price = False
     if pending is not None:
-        yield pending, pending_priority
+        yield with_garmin_article(pending, pending_article), pending_priority
 
 
 def price_lines(documents):
@@ -1794,6 +1850,7 @@ def display_title(item):
                        r"\1Samsung ", title, count=1, flags=re.I)
         title = re.sub(r"^(?=(?:z\s*)?(?:fold|flip)\s*\d)", "Samsung ", title, flags=re.I)
         title = re.sub(r"\bZ\s*(?=fold|flip)", "Z ", title, flags=re.I)
+        title = re.sub(r"\b(Fold|Flip)\s*(\d+)\b", lambda match: f"{match[1].title()} {match[2]}", title, flags=re.I)
         for sku, name in (("A175", "A17 4G"), ("A376", "A37 5G"), ("A576", "A57 5G")):
             title = re.sub(r"\bSamsung\s+" + sku + r"\b", "Samsung " + name, title, flags=re.I)
         title = samsung_tab_name(samsung_charger_name(samsung_watch_name(title)))
@@ -1830,7 +1887,29 @@ def display_title(item):
         title = order_offer_configuration(clean(title).strip(" ·-"))
         if SIM_LABELS.get(item.sim):
             title += " " + SIM_LABELS[item.sim]
-    return title
+    title = re.sub(r"^(?:(?:🔌|🥷|📱|📦|🎧|⌚|🔥|✅)\ufe0f?\s*)+", "", title)
+    return clean(title)
+
+
+def enrich_garmin_articles(items):
+    variants = []
+    known = {}
+    for item in items:
+        if item.block != "Garmin":
+            continue
+        title = display_title(item)
+        article = garmin_article(title)
+        signature = identity(GARMIN_ARTICLE_FRAGMENT.sub(" ", title), item.sim, item.currency)
+        if article:
+            known.setdefault(signature, set()).add(article)
+        elif FLAGS.search(title) and not GARMIN_ARTICLE.search(title):
+            variants.append((item, signature))
+    confirmed = {}
+    for item, signature in variants:
+        codes = known.get(signature, ())
+        if len(codes) == 1:
+            confirmed[item] = replace(item, title=with_garmin_article(item.title, next(iter(codes))))
+    return [confirmed.get(item, item) for item in items]
 
 
 def iphone_bundle_key(block):
@@ -2127,7 +2206,10 @@ def render_block_lines(block, block_items, settings, overrides, closed=False, *,
 
             value = ("По запросу" if item.key in overrides.get("_request_only_keys", set())
                      else price_text(marked_price(item, settings, overrides), item.currency))
-            row = display_title(item) + " — " + value
+            title = display_title(item)
+            if item.block == "Garmin" and not GARMIN_ARTICLE.search(title):
+                title += " (арт. уточняется)"
+            row = title + " — " + value
             line = "<code>" + html.escape(row) + "</code>"
             if units(line) > 3000:
                 raise ValueError("Слишком длинное наименование товара")
@@ -2575,7 +2657,10 @@ CATALOG_SMALL_BRAND_SECTIONS = {
     "Аудио": {"Bang & Olufsen", "Bose", "Bowers & Wilkins", "Harman Kardon",
               "JBL", "Marshall", "Rode", "Sennheiser", "Sonos", "Soundcore"},
     "Фото и видео": {"Canon", "DJI", "Fujifilm", "GoPro", "Insta360", "Kodak"},
-    "Часы и браслеты": {"Amazfit", "COROS", "Garmin", "Oura Ring"},
+    "Часы и носимые устройства": {"Amazfit", "COROS", "Garmin", "Oura Ring"},
+    "Автоэлектроника": {"70mai", "SilverStone F1"},
+    "Электронные книги": {"Amazon Kindle"},
+    "Аксессуары": {"Baseus"},
     "Игры и консоли": {"Игры", "Meta Quest", "Nintendo", "PlayStation", "Steam", "Xbox"},
     "Бытовая техника": {"Dreame", "Dyson", "Laifen", "Miele", "Roborock"},
     "Смартфоны и планшеты": {"Honor", "Huawei", "Infinix", "Nothing", "Nubia", "OnePlus", "OPPO",
@@ -2588,22 +2673,16 @@ def compact_catalog_sections(ordered_brands, brands, counts):
     categories = {
         brand.casefold(): section for section, members in CATALOG_SMALL_BRAND_SECTIONS.items() for brand in members
     }
-    other = "Другие бренды"
-    choices = {}
-    totals = {}
+    grouped = {}
     for brand in ordered_brands:
+        section = brand
         if brand not in CATALOG_DEDICATED_BRANDS and counts[brand] <= CATALOG_SMALL_BRAND_LIMIT:
-            section = categories.get(brand.casefold(), other)
+            section = categories.get(brand.casefold(), brand)
             if brand == "Anker" and all("soundcore" in model for model in brands[brand]):
                 section = "Аудио"
-        else:
-            section = brand
-        choices[brand] = section
-        totals[section] = totals.get(section, 0) + counts[brand]
-    grouped = {}
-    for brand, section in choices.items():
-        if section != brand and totals[section] <= CATALOG_SMALL_BRAND_LIMIT:
-            section = other
+        if brand == "Sony" and all(re.search(r"\b(?:WH-|WF-|LinkBuds\b|ULT Wear\b)", model, re.I)
+                                   for model in brands[brand]):
+            section = "Аудио"
         grouped.setdefault(section, []).append(brand)
     return grouped
 

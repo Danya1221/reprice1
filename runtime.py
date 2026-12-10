@@ -19,7 +19,8 @@ from prices import (
     physical_message_labels, published_page_order, product_block, render_blocks, select_items,
     display_title, marked_price, price_text, normalize_iphone_18_pro_max_color, offer_market_parts, samsung_watch_name,
     common_offer_title, offer_qualifier_suffix, order_offer_configuration,
-    samsung_a_model, samsung_a_offer_spelling, samsung_s_model, samsung_s_offer_spelling, samsung_charger_name,
+    enrich_garmin_articles, garmin_article, samsung_a_model, samsung_a_offer_spelling, samsung_s_model,
+    samsung_s_offer_spelling, samsung_charger_name,
     samsung_tab_name, huawei_offer_name, xiaomi_offer_name, XIAOMI_PRICE_BLOCKS,
 )
 from publisher import Publisher
@@ -229,7 +230,7 @@ def comparison_key(item, conflicted_books):
 
 def merge_lowest(sources, conflicted_books=None):
     """Same full variant across suppliers -> lower purchase price wins."""
-    items = [resolve_iphone_sim(item) for group in sources for item in group or []]
+    items = enrich_garmin_articles([resolve_iphone_sim(item) for group in sources for item in group or []])
     conflicted = conflicting_galaxy_book_keys(items) | (conflicted_books or set())
     merged = OrderedDict()
     detailed = {}
@@ -1040,7 +1041,8 @@ class SyncService:
             offers.append((resolve_iphone_sim(item), f"Supernova · аккаунт {snapshot.get('slot', '?')}", snapshot.get("file_time"), None))
         conflicts = conflicting_galaxy_book_keys([item for item, *_ in offers] + list(selected))
         index = {}
-        for item, label, checked, error in offers:
+        enriched_offers = enrich_garmin_articles([item for item, *_ in offers] + list(selected))
+        for item, (_, label, checked, error) in zip(enriched_offers, offers):
             index.setdefault((comparison_key(item, conflicts), item.price), []).append({
                 "source": label, "title": item.title, "checked": checked, "error": error})
         rows = []
@@ -1141,6 +1143,9 @@ class SyncService:
             brands = len({entry["brand"] for entry in getattr(pages, "models", {}).values()})
             log.info("Прайс опубликован за %s: %d позиций, %d постов, разделов с меню моделей: %d, изменений: %d",
                      day, len(selected), len(pages), brands, changes)
+            garmin = [item for item in selected if item.block == "Garmin"]
+            if garmin:
+                log.info("Артикулы Garmin: %d из %d", sum(bool(garmin_article(item.title)) for item in garmin), len(garmin))
         return len(selected), changes
 
     @staticmethod

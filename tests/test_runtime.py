@@ -700,7 +700,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             "Samsung S26 FE 5G 8/256GB Pistachio 🇦🇪 — 46 000",
             "Samsung S26 Ultra 12/512 White 🇨🇱 — 91 300",
             "Samsung S26+ 12/512 Black 🇨🇱 — 75 800",
-            "Samsung Z Fold7 12/256 Blue Shadow 🇭🇰 — 97 600",
+            "Samsung Z Fold 7 12/256 Blue Shadow 🇭🇰 — 97 600",
             "Samsung Z Flip8 12/256 Graphite 🇰🇿 — 64 000",
         ])]).items
         count, _ = await self.service.render(items=merge_lowest([rows]))

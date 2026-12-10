@@ -278,7 +278,7 @@ class CatalogPublisher(PinnedBotAPIPublisher):
             changes += await self._catalog_entry(records, len(records), "Выбор модели", [], MODEL_MENUS)
         return records, changes
 
-    async def _update_model_menus(self, batches, records):
+    async def _update_model_menus(self, batches, records, catalog_id):
         manifest = self.state.get("published", {}).get("messages", {})
         changes = 0
         for position, (brand, index, count, keys) in enumerate(batches):
@@ -297,6 +297,7 @@ class CatalogPublisher(PinnedBotAPIPublisher):
                 if index + 1 < count:
                     links.append({"text": "Модели ›", "url": message_link(self.target, records[position + 1]["id"])})
                 rows.append(links)
+            rows.append([{"text": "‹ К каталогу", "url": message_link(self.target, catalog_id)}])
             changes += await self._catalog_entry(records, position, text, rows, MODEL_MENUS)
         return changes
 
@@ -457,8 +458,8 @@ class CatalogPublisher(PinnedBotAPIPublisher):
                     changes += await super().publish(pages)
             finally:
                 self._price_markups = {}
-            changes += await self._update_model_menus(batches, menu_records)
             records = await self._prepare_catalog(1)
+            changes += await self._update_model_menus(batches, menu_records, records[0]["id"])
             force_catalog = int(self.state.get("catalog_layout_version", 0) or 0) < 10
             if force_catalog:
                 for record in records:

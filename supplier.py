@@ -12,6 +12,7 @@ from telethon.errors import BotResponseTimeoutError
 from telethon.tl import types
 
 from prices import CLOSED, ParseResult, parse_documents, price_lines, split_price, clean, brand_of, ACCESSORY
+from prices import garmin_article, garmin_product, with_garmin_article
 from price_history import price_day
 
 
@@ -73,6 +74,7 @@ def table_text(rows):
     lines = []
     price_column = None
     name_columns = None
+    article_columns = ()
     for row in rows:
         cells = [str(cell).strip() if cell is not None else "" for cell in row]
         labels = [clean(cell).casefold() for cell in cells]
@@ -83,9 +85,14 @@ def table_text(rows):
         if price_candidates and names:
             price_column = next((index for index in price_candidates if re.search(r"розни|retail|от 1", labels[index])), price_candidates[0])
             name_columns = names
+            article_columns = tuple(index for index, cell in enumerate(labels)
+                                    if re.fullmatch(r"арт\.?|артикул|sku|part\s*(?:number|no)\.?", cell))
             continue
         if price_column is not None and price_column < len(cells):
             title = " ".join(cells[index] for index in name_columns if index < len(cells) and cells[index])
+            if title and article_columns and garmin_product(title):
+                codes = " ".join(cells[index] for index in article_columns if index < len(cells))
+                title = with_garmin_article(title, garmin_article(codes))
             if title and cells[price_column]:
                 lines.append(title + " — " + cells[price_column])
             elif title:
