@@ -136,7 +136,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         original_ids = {entry["id"] for entry in self.state.get("published")["messages"].values()}
         items = self.items + parse_documents(["iPhone 18 256 Blue — 150000"]).items
         await service.render(items=items)
-        expected = ["Dyson HS08", "AirPods 4", "iPhone 17", "iPhone 18"]
+        expected = ["Dyson", "Apple", "iPhone"]
         manifest = self.state.get("published")["messages"]
         slots = sorted(manifest.values(), key=lambda entry: entry["id"])
         self.assertTrue(original_ids.issubset({entry["id"] for entry in slots}))
@@ -146,8 +146,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         iphone_menu = self.state.get("model_menus")["messages"][-1]
         self.assertEqual(buttons[-1]["url"], f"https://t.me/c/777/{iphone_menu['id']}")
         model_buttons = [button for row in iphone_menu["keyboard"] for button in row]
-        self.assertEqual([button["url"] for button in model_buttons],
-                         [f"https://t.me/c/777/{post['id']}" for post in slots[-2:]])
+        self.assertEqual([button["text"] for button in model_buttons], ["17", "18"])
+        self.assertEqual({button["url"] for button in model_buttons}, {f"https://t.me/c/777/{slots[-1]['id']}"})
+        self.assertIn("iPhone 17", slots[-1]["content"])
+        self.assertIn("iPhone 18", slots[-1]["content"])
         await service.render(items=items)
         buttons = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
         self.assertEqual([button["text"] for button in buttons], ["Dyson", "Apple", "iPhone"])
@@ -159,7 +161,8 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         await service.render(items=self.items)
         catalog_id = self.state.get("catalog")["messages"][0]["id"]
         self.publisher.calls.clear()
-        items = self.items + parse_documents(["iPhone 18 256 Blue — 150000"]).items
+        rows = [f"iPhone 18 256 Color{index:03d} — {150000 + index}" for index in range(100)]
+        items = self.items + parse_documents(["\n".join(rows)]).items
         await service.render(items=items)
         new_catalog_id = self.state.get("catalog")["messages"][0]["id"]
         self.assertNotEqual(new_catalog_id, catalog_id)
@@ -536,11 +539,10 @@ Xiaomi 17 Ultra 16/512 Black — 100000"""]).items
         published_count, _ = await service.render(items=items)
         self.assertEqual(published_count, len(items))
         navigation = self.state.get("published_navigation")["entries"]
-        self.assertEqual([entry["brand"] for entry in navigation],
-                         ["Samsung", "Samsung", "iPhone", "iPhone", "Xiaomi", "Xiaomi"])
-        self.assertEqual([entry["label"] for entry in navigation],
-                         ["Samsung Galaxy A56", "Samsung Galaxy S26", "iPhone 17", "iPhone 18",
-                          "Xiaomi 17", "Xiaomi 17 Ultra"])
+        self.assertEqual([entry["brand"] for entry in navigation], ["Samsung", "iPhone", "Xiaomi"])
+        self.assertEqual([entry["model_labels"] for entry in navigation],
+                         [["Samsung Galaxy A56", "Samsung Galaxy S26"], ["iPhone 17", "iPhone 18"],
+                          ["Xiaomi 17", "Xiaomi 17 Ultra"]])
         root = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
         menus = self.state.get("model_menus")["messages"]
         self.assertEqual([button["text"] for button in root], ["Samsung", "iPhone", "Xiaomi"])
@@ -549,17 +551,43 @@ Xiaomi 17 Ultra 16/512 Black — 100000"""]).items
         self.assertEqual([entry["message_id"] for entry in navigation], sorted(entry["message_id"] for entry in navigation))
         for index, menu in enumerate(menus):
             links = {button["url"] for row in menu["keyboard"] for button in row}
-            entries = navigation[index * 2:index * 2 + 2]
-            self.assertEqual(links, {f"https://t.me/c/777/{entry['message_id']}" for entry in entries})
-            for entry in entries:
-                post = self.state.get("published")["messages"][entry["page_key"]]
-                self.assertEqual(post["reply_markup"]["inline_keyboard"], [[{
-                    "text": "‹ К выбору моделей", "url": f"https://t.me/c/777/{menu['id']}",
-                }]])
+            entry = navigation[index]
+            self.assertEqual(links, {f"https://t.me/c/777/{entry['message_id']}"})
+            post = self.state.get("published")["messages"][entry["page_key"]]
+            self.assertEqual(post["reply_markup"]["inline_keyboard"], [[{
+                "text": "‹ К выбору моделей", "url": f"https://t.me/c/777/{menu['id']}",
+            }]])
         await self.publisher.hide_existing()
         self.assertEqual(self.state.get("model_menus")["messages"], menus)
         self.assertTrue(all("Продажи закрыты" in entry["content"]
                             for entry in self.state.get("published")["messages"].values()))
+
+    async def test_small_models_share_a_post_and_redmi_pad_aliases_merge(self):
+        items = parse_documents(['''Redmi Pad 2 11" 4/256 Wi-Fi Lavander Purple 🇷🇺 — 17700
+Redmi Pad 2 4/256 Wi-Fi 11 Purple 🇷🇺 — 17800
+Redmi Pad 2 11" 4/256 Wi-Fi Mint Green 🇷🇺 — 17700
+Redmi Pad 2 4/256 Wi-Fi 11 Green 🇷🇺 — 17900
+Redmi Pad 2 11" 8/256 Wi-Fi G.Gray 🇪🇺 — 19300
+Redmi Pad 2 8/256 Wi-Fi 11 Gray 🇪🇺 — 19400
+Redmi Pad 2 4/64 LTE 9.7 Gray 🇷🇺 — 15700
+Redmi Pad 2 4/256 LTE 11Green 🇷🇺 — 20400
+TWS Soundcore Q21i NC Black — 2900
+TWS Soundcore R60i NC Blue — 3200
+TWS Soundcore Space 2 White — 6400''']).items
+        service = SyncService(None, Settings(), self.state)
+        service.publisher = self.publisher
+        count, _ = await service.render(items=items)
+        self.assertEqual(count, 8)
+        published = self.state.get("published")["messages"]
+        self.assertEqual(len(published), 2)
+        by_brand = {page_title(entry["content"]): entry["content"] for entry in published.values()}
+        redmi = by_brand["Redmi"]
+        for value in ("Lavender Purple", "Mint Green", "Graphite Gray", "9.7&quot; 4/64 LTE", "4/256 LTE"):
+            self.assertIn(value, redmi)
+        for value in ("17 800", "17 900", "19 400"):
+            self.assertNotIn(value, redmi)
+        for name in ("Soundcore Q21i", "Soundcore R60i", "Soundcore Space 2"):
+            self.assertIn(name, by_brand["Anker"])
 
     async def test_catalog_keeps_base_groups_compact_and_iphone_models_direct(self):
         items = parse_documents(["""iPhone 16 128 Black — 60000

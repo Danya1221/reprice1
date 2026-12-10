@@ -674,6 +674,7 @@ def xiaomi_offer_name(title):
     bare = re.sub(r"(?<=[\w])(?=дефект\s+коробки\b)", " ", bare, flags=re.I)
     bare = standard_colour_case(offer_color_spelling(bare))
     bare = xiaomi_pad_name(bare)
+    bare = redmi_pad_2_name(bare)
     bare = TABLET_MEMORY.sub(tablet_memory_label, bare)
     bare = re.sub(r"\(\s*(Black|White|Gray|Blue|Green|Silver|Deep Blue|Deep Violet)\s*\)", r"\1", bare, flags=re.I)
     match = re.match(r"^Xiaomi\s+(17T(?:\s+Pro)?|17(?:\s+Ultra)?)\s+(?:5\s*[gг]\s+)?(\d{1,2}/\S+)\s+(.+)$", bare, re.I)
@@ -688,6 +689,35 @@ def xiaomi_offer_name(title):
     if re.match(r"^Xiaomi Power Bank 3\b", bare, re.I) and re.search(r"\bPB100DZM\b", bare, re.I):
         bare = re.sub(r"\bGray\b", "Silver", bare, flags=re.I)
     return clean(bare + " " + " ".join(dict.fromkeys(markets)))
+
+
+def redmi_pad_2_name(title):
+    match = re.match(r"^Redmi\s+Pad\s+2\b\s+(?=[0-9]|Wi[ -]?Fi|LTE|4G)", title, re.I)
+    if not match:
+        return title
+    details = title[match.end():]
+    memory = TABLET_MEMORY.search(details)
+    networks = tablet_networks(details)
+    if not memory or len(networks) != 1:
+        return title
+    details = details[:memory.start()] + " " + details[memory.end():]
+    size = re.search(r"(?<![\d.,])(9[.,]7|11)\s*[\"″”]?(?![\d.,])", details)
+    if not size:
+        return title
+    diagonal = size[1].replace(",", ".")
+    details = details[:size.start()] + " " + details[size.end():]
+    network = networks[0]
+    colour = clean(re.sub(TABLET_NETWORK_ALIASES[network], " ", details, flags=re.I)).strip(" -")
+    if diagonal == "11":
+        aliases = {
+            "green": "Mint Green", "mint green": "Mint Green",
+            "gray": "Graphite Gray", "grey": "Graphite Gray", "g.gray": "Graphite Gray",
+            "g. gray": "Graphite Gray", "graphite grey": "Graphite Gray", "graphite gray": "Graphite Gray",
+            "purple": "Lavender Purple", "lavander purple": "Lavender Purple",
+            "lavender purple": "Lavender Purple",
+        }
+        colour = aliases.get(colour.casefold(), colour)
+    return clean(f'Redmi Pad 2 {diagonal}" {tablet_memory_label(memory)} {network} {colour}')
 
 
 SAMSUNG_CHARGER = re.compile(r"^(?:🔌\ufe0f?\s*)?Samsung\s+EP[- ]?T(2510|4510|4511|6530)\b", re.I)
@@ -2479,6 +2509,8 @@ def catalog_model(item, default_block):
         model = dyson_model(title)
         if model:
             return brand, f"Dyson {model}"
+    if re.match(r'^Redmi Pad 2 (?:9\.7|11)"', title, re.I):
+        return brand, "Redmi Pad 2"
     if match:
         return brand, match[0]
     key = model_group_key(item)
@@ -2518,8 +2550,8 @@ def render_model_catalog(items, settings, overrides, closed):
         return min(saved + [model_rank(label) for label, _ in brands[brand].values()], default=len(order))
 
     pages = PhysicalPages()
-    used_labels = set()
     for brand in sorted(brands, key=brand_rank):
+        brand_sections = []
         for label, blocks in sorted(brands[brand].values(), key=lambda model: model_rank(model[0])):
             sections = []
             if closed:
@@ -2529,18 +2561,22 @@ def render_model_catalog(items, settings, overrides, closed):
                 for block, choices in blocks.items():
                     lines = render_block_lines(block, choices, settings, overrides, samsung_model=brand == "Samsung")
                     heading = block if block in {"CPO", "ASIS", *SAMSUNG_NETWORK_BLOCKS} else label
-                    sections.extend(section_chunks(heading, lines, limit=3400))
-            batches = split_bundle_sections(sections, "", heading=label)
-            for index, batch in enumerate(batches):
-                key = hashlib.sha256(f"model|{brand}|{label.casefold()}|{index}".encode()).hexdigest()[:16] + ":0"
-                button = label if not index else f"{label} · {index + 1}"
-                order_label = button
-                if order_label.casefold() in used_labels:
-                    order_label = f"{brand} · {button}"
-                used_labels.add(order_label.casefold())
-                pages[key] = build_physical_message(batch, heading=label)
-                pages.labels[key] = order_label
-                pages.models[key] = {"brand": brand, "label": button}
+                    sections.extend(section_chunks(heading, lines, limit=3300))
+            for batch in split_bundle_sections(sections, "", limit=3500, heading=label):
+                body = build_physical_message(batch, heading=label).split("\n\n", 1)[1]
+                brand_sections.append({"title": label, "body": body})
+
+        occurrences = {}
+        for index, batch in enumerate(split_bundle_sections(brand_sections, "", limit=3850, heading=brand)):
+            key = hashlib.sha256(f"brand|{brand.casefold()}|{index}".encode()).hexdigest()[:16] + ":0"
+            order_label = brand if not index else f"{brand} · {index + 1}"
+            model_labels = []
+            for title in dict.fromkeys(section["title"] for section in batch):
+                count = occurrences[title] = occurrences.get(title, 0) + 1
+                model_labels.append(title if count == 1 else f"{title} · {count}")
+            pages[key] = build_physical_message(batch, heading=brand)
+            pages.labels[key] = order_label
+            pages.models[key] = {"brand": brand, "label": order_label, "model_labels": model_labels}
     return pages
 
 
