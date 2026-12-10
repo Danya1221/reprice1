@@ -132,32 +132,27 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         await self.publisher.publish(pages)
         self.assertFalse(any(method == "sendMessage" for method, _ in self.publisher.calls))
 
-    async def test_new_iphone_generation_joins_existing_brand_without_moving_it(self):
+    async def test_new_iphone_generation_keeps_single_smartphone_post_and_links(self):
         service = SyncService(None, Settings(send_delay=0), self.state)
         service.publisher = self.publisher
-        service.set_option("physical_order", ["Dyson", "Apple", "iPhone 17"])
         await service.render(items=self.items)
         original_ids = {entry["id"] for entry in self.state.get("published")["messages"].values()}
         items = self.items + parse_documents(["iPhone 18 256 Blue — 150000"]).items
+        self.publisher.calls.clear()
         await service.render(items=items)
-        expected = ["Бытовая техника", "Apple", "iPhone"]
+
         manifest = self.state.get("published")["messages"]
-        slots = sorted(manifest.values(), key=lambda entry: entry["id"])
-        self.assertTrue(original_ids.issubset({entry["id"] for entry in slots}))
-        self.assertEqual(physical_message_labels([entry["content"] for entry in slots]), expected)
-        buttons = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
-        self.assertEqual([button["text"] for button in buttons], expected)
-        self.assertFalse(self.state.get("model_menus", {}).get("messages"))
-        self.assertEqual(buttons[-1]["url"], f"https://t.me/c/777/{slots[-1]['id']}")
+        self.assertEqual(original_ids, {entry["id"] for entry in manifest.values()})
+        slots = {page_title(entry["content"]): entry for entry in manifest.values()}
+        self.assertEqual(set(slots), {"Бытовая техника", "Наушники", "iPhone"})
+        self.assertFalse(self.publisher.catalog_records("model_menus"))
+        self.assertFalse(any(method == "sendMessage" for method, _ in self.publisher.calls))
         catalog = self.state.get("catalog")["messages"][0]
-        self.assertEqual(slots[-1]["reply_markup"]["inline_keyboard"][-1], [{
+        self.assertEqual(slots["iPhone"]["reply_markup"]["inline_keyboard"][-1], [{
             "text": "‹ К каталогу", "url": f"https://t.me/c/777/{catalog['id']}",
         }])
-        self.assertIn("iPhone 17", slots[-1]["content"])
-        self.assertIn("iPhone 18", slots[-1]["content"])
-        await service.render(items=items)
-        buttons = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
-        self.assertEqual([button["text"] for button in buttons], expected)
+        self.assertIn("iPhone 17", slots["iPhone"]["content"])
+        self.assertIn("iPhone 18", slots["iPhone"]["content"])
 
     async def test_new_price_page_moves_catalog_to_end_without_notification(self):
         service = SyncService(None, Settings(send_delay=0), self.state)
@@ -183,7 +178,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                 "text": "‹ К каталогу", "url": f"https://t.me/c/777/{new_catalog_id}",
             }])
         for post in self.state.get("published")["messages"].values():
-            if page_title(post["content"]) in {"Apple", "Бытовая техника"}:
+            if page_title(post["content"]) in {"Наушники", "Бытовая техника"}:
                 self.assertEqual(post["reply_markup"]["inline_keyboard"][-1], [{
                     "text": "‹ К каталогу", "url": f"https://t.me/c/777/{new_catalog_id}",
                 }])
@@ -502,7 +497,7 @@ Z Fold 7 12/256 Black — 120000"""]).items
         menu = self.state.get("model_menus")["messages"][0]
         menu_link = f"https://t.me/c/777/{menu['id']}"
         root = self.catalog_edit()["reply_markup"]["inline_keyboard"]
-        self.assertEqual(root, [[{"text": "Samsung", "url": menu_link}]])
+        self.assertEqual(root, [[{"text": "Смартфоны", "url": menu_link}]])
         manifest = self.state.get("published")["messages"]
         buttons = {button["text"]: button["url"] for row in menu["keyboard"][:-1] for button in row}
         self.assertEqual(len(buttons), len(manifest))
@@ -553,7 +548,7 @@ Z Fold 7 12/256 Black — 120000"""]).items
 
         self.assertFalse(self.publisher.catalog_records("model_menus"))
         self.assertEqual(self.catalog_edit()["reply_markup"]["inline_keyboard"],
-                         [[{"text": "Nothing", "url": f"https://t.me/c/777/{old_menu_id}"}]])
+                         [[{"text": "Смартфоны", "url": f"https://t.me/c/777/{old_menu_id}"}]])
         post = next(iter(self.state.get("published")["messages"].values()))
         self.assertEqual(post["id"], old_menu_id)
         self.assertEqual(post["reply_markup"]["inline_keyboard"], [[{
@@ -586,23 +581,23 @@ Xiaomi 17 Ultra 16/512 White — 101000"""]).items
         published_count, _ = await service.render(items=items)
         self.assertEqual(published_count, len(items))
         navigation = self.state.get("published_navigation")["entries"]
-        self.assertEqual([entry["brand"] for entry in navigation], ["Samsung", "iPhone", "Xiaomi"])
-        self.assertEqual([entry["model_labels"] for entry in navigation],
-                         [["Samsung Galaxy A56", "Samsung Galaxy S26"], ["iPhone 17", "iPhone 18"],
-                          ["Xiaomi 17", "Xiaomi 17 Ultra"]])
+        self.assertEqual([entry["brand"] for entry in navigation], ["iPhone", "Samsung", "Xiaomi"])
+        self.assertEqual([entry["category"] for entry in navigation], ["Смартфоны"] * 3)
+        menu = self.publisher.catalog_records("model_menus")[0]
+        menu_url = f"https://t.me/c/777/{menu['id']}"
         root = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
-        self.assertEqual([button["text"] for button in root], ["Samsung", "iPhone", "Xiaomi"])
-        self.assertEqual([button["url"] for button in root], [f"https://t.me/c/777/{entry['message_id']}" for entry in navigation])
-        self.assertFalse(self.state.get("model_menus", {}).get("messages"))
+        self.assertEqual(root, [{"text": "Смартфоны", "url": menu_url}])
+        self.assertEqual([row[0]["text"] for row in menu["keyboard"][:-1]], ["iPhone", "Samsung", "Xiaomi"])
+        self.assertEqual([row[0]["url"] for row in menu["keyboard"][:-1]],
+                         [f"https://t.me/c/777/{entry['message_id']}" for entry in navigation])
         self.assertEqual([entry["message_id"] for entry in navigation], sorted(entry["message_id"] for entry in navigation))
-        catalog = self.state.get("catalog")["messages"][0]
         for entry in navigation:
             post = self.state.get("published")["messages"][entry["page_key"]]
             self.assertEqual(post["reply_markup"]["inline_keyboard"], [[{
-                "text": "‹ К каталогу", "url": f"https://t.me/c/777/{catalog['id']}",
+                "text": "‹ К разделу", "url": menu_url,
             }]])
         await self.publisher.hide_existing()
-        self.assertFalse(self.state.get("model_menus", {}).get("messages"))
+        self.assertEqual(self.publisher.catalog_records("model_menus"), [menu])
         self.assertTrue(all("Продажи закрыты" in entry["content"]
                             for entry in self.state.get("published")["messages"].values()))
 
@@ -626,13 +621,13 @@ TWS Soundcore Sport X20 White — 4800''']).items
         published = self.state.get("published")["messages"]
         self.assertEqual(len(published), 2)
         by_brand = {page_title(entry["content"]): entry["content"] for entry in published.values()}
-        redmi = by_brand["Redmi"]
+        redmi = by_brand["Планшеты"]
         for value in ("Lavender Purple", "Mint Green", "Graphite Gray", "9.7&quot; 4/64 LTE", "4/256 LTE"):
             self.assertIn(value, redmi)
         for value in ("17 800", "17 900", "19 400"):
             self.assertNotIn(value, redmi)
         for name in ("Soundcore Q21i", "Soundcore R60i", "Soundcore Space 2", "Soundcore Sport X20"):
-            self.assertIn(name, by_brand["Anker"])
+            self.assertIn(name, by_brand["Наушники"])
 
     async def test_thin_brands_share_sections_and_short_models_need_no_extra_headings(self):
         items = parse_documents(['''JBL Flip 7 Black — 8000
@@ -649,15 +644,14 @@ iPhone 17 256 Black — 60000''']).items
         self.assertEqual(count, 8)
         contents = {page_title(entry["content"]): entry["content"]
                     for entry in self.state.get("published")["messages"].values()}
-        self.assertEqual(set(contents), {"Аудио", "Фото и видео", "Часы и носимые устройства", "Samsung", "iPhone"})
-        self.assertEqual(contents["Аудио"].count("<code>"), 4)
-        self.assertIn("JBL Flip 7", contents["Аудио"])
-        self.assertIn("Soundcore Q21i", contents["Аудио"])
-        self.assertNotIn("<b>—", contents["Аудио"])
-        navigation = self.state.get("published_navigation")["entries"]
-        audio = next(entry for entry in navigation if entry["brand"] == "Аудио")
-        self.assertEqual(set(audio["model_labels"]),
-                         {"JBL Flip 7", "Anker · TWS Soundcore Q21i", "Anker · TWS Soundcore R60i"})
+        self.assertEqual(set(contents), {"Колонки и звук", "Наушники", "Фото и видео",
+                                         "Часы и браслеты", "Samsung", "iPhone"})
+        self.assertEqual(contents["Колонки и звук"].count("<code>"), 2)
+        self.assertEqual(contents["Наушники"].count("<code>"), 2)
+        self.assertIn("JBL Flip 7", contents["Колонки и звук"])
+        self.assertIn("Soundcore Q21i", contents["Наушники"])
+        self.assertNotIn("<b>—", contents["Колонки и звук"])
+        self.assertNotIn("<b>—", contents["Наушники"])
 
     async def test_previously_miscellaneous_brands_use_specific_sections(self):
         items = parse_documents(['''Baseus PicoGo AM31 5000 🇷🇺 — 2 500
@@ -678,11 +672,11 @@ Sony WH-1000XM6 P.Silver дефект коробки — 24 300''']).items
                     for entry in self.state.get("published")["messages"].values()}
         expected = {
             "Аксессуары": ("Baseus PicoGo AM31", "Baseus Power Bank 6000"),
-            "Часы и носимые устройства": ("COROS Heart Rate Monitor HR31 Lime", "Oura Ring 5 Gold 7 (открыто)"),
+            "Часы и браслеты": ("COROS Heart Rate Monitor HR31 Lime", "Oura Ring 5 Gold 7 (открыто)"),
             "Автоэлектроника": ("70mai Dash Cam A200", "SilverStone F1 Hybrid UNO"),
             "Электронные книги": ("Kindle Colorsoft",),
-            "Смартфоны и планшеты": ("Infinix Hot 70",),
-            "Аудио": ("Sony WH-1000XM5", "дефект коробки"),
+            "Смартфоны": ("Infinix Hot 70",),
+            "Наушники": ("Sony WH-1000XM5", "дефект коробки"),
         }
         self.assertEqual(set(contents), set(expected))
         for section, titles in expected.items():
@@ -690,6 +684,50 @@ Sony WH-1000XM6 P.Silver дефект коробки — 24 300''']).items
                 self.assertIn(title, contents[section])
         root = [button["text"] for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
         self.assertEqual(set(root), set(expected))
+
+    async def test_catalog_lists_product_types_and_gaming_post_groups_console_vr_games_and_accessories(self):
+        items = parse_documents(["""Oculus Quest 3 512 — 56000
+Xbox 🎮 Геймпад Carbon Black — 5500
+Xbox 🎮 Геймпад Robot White — 5500
+🎮 Геймпад Xbox Heart Breaker — 6000
+GTA 6 🇦🇪 — 7600
+PlayStation 5 Slim Digital 825GB — 75000
+Nintendo Switch 2 — 45000
+Nintendo Case — 4500
+Sony WH-1000XM5 Black — 18200
+AirPods 4 — 10000
+Samsung Galaxy Buds 4 Pro Silver — 17500
+Samsung Galaxy S26 12/256 Black — 65000
+Samsung Galaxy Tab S11 8/256 Wi-Fi Gray — 48000
+Google Pixel Watch 5 Wi-Fi 45mm Matte Black Aluminum Case/Obsidian Active Band — 35500
+Lenovo Legion Y70 12/256 Black — 40000
+Xiaomi Book Pro 14 Ultra 16/512 Gray — 77000
+Xiaomi Sound Speaker Outdoor 30W — 3000"""]).items
+        service = SyncService(None, Settings(), self.state)
+        service.publisher = self.publisher
+        self.assertEqual((await service.render(items=items))[0], 17)
+        manifest = self.state.get("published")["messages"]
+        pages = {page_title(post["content"]): post for post in manifest.values()}
+        root = [button for row in self.catalog_edit()["reply_markup"]["inline_keyboard"] for button in row]
+        self.assertEqual([button["text"] for button in root], ["Смартфоны", "Планшеты", "Ноутбуки и ПК",
+                          "Часы и браслеты", "Наушники", "Колонки и звук", "Приставки и игры"])
+        gaming = pages["Приставки и игры"]
+        self.assertEqual(root[-1]["url"], f"https://t.me/c/777/{gaming['id']}")
+        body = gaming["content"]
+        headings = [body.index(f"<b>— {label} —</b>") for label in (
+            "Приставки", "VR-шлемы", "Игры", "Геймпады и аксессуары",
+        )]
+        self.assertEqual(headings, sorted(headings))
+        self.assertIn("PlayStation 5 Slim Digital", body[headings[0]:headings[1]])
+        self.assertIn("Nintendo Switch 2", body[headings[0]:headings[1]])
+        self.assertIn("Quest 3", body[headings[1]:headings[2]])
+        self.assertIn("GTA 6", body[headings[2]:headings[3]])
+        self.assertIn("Геймпад", body[headings[3]:])
+        self.assertIn("Nintendo Case", body[headings[3]:])
+        self.assertNotIn("🎮", body)
+        self.assertEqual(pages["Наушники"]["content"].count("<code>"), 3)
+        self.assertIn("Xiaomi Book Pro", pages["Ноутбуки и ПК"]["content"])
+        self.assertIn("Pixel Watch 5", pages["Часы и браслеты"]["content"])
 
     async def test_xiaomi_connectivity_stays_in_tablet_rows_and_charging_items_are_accessories(self):
         items = parse_documents(['''Xiaomi Pad Mini 12/512 Gray 🇪🇺 — 43 000
@@ -707,14 +745,15 @@ Xiaomi 18 Pro Max 5G 12/256 Black 🇷🇺 — 109 400
         self.assertEqual((await service.render(items=items))[0], 10)
         contents = {page_title(entry["content"]): entry["content"]
                     for entry in self.state.get("published")["messages"].values()}
-        xiaomi = contents["Xiaomi"]
+        xiaomi = contents["Планшеты"]
         accessories = contents["Аксессуары"]
         self.assertNotIn("<b>Wi-Fi</b>", xiaomi)
         self.assertNotIn("Связь не указана", xiaomi)
         self.assertIn("Wi-Fi Blue", xiaomi)
         self.assertIn("Wi-Fi Green", xiaomi)
         self.assertIn("Xiaomi Pad Mini 12/512 Gray", xiaomi)
-        self.assertIn("Xiaomi Sound Speaker Outdoor", xiaomi)
+        self.assertIn("Xiaomi Sound Speaker Outdoor", contents["Колонки и звук"])
+        self.assertIn("Xiaomi 17T 12/256 Black", contents["Смартфоны"])
         for code in ("MDY-13-EE", "MDY-15-EK", "USB Type-C to Type-C"):
             self.assertIn(code, accessories)
             self.assertNotIn(code, xiaomi)

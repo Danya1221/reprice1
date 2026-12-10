@@ -1140,10 +1140,13 @@ class SyncService:
         update["published_price_sources"] = {"time": timestamp(), "day": day, "rows": [] if closed else price_sources}
         self.state.update(update)
         if not closed:
-            brands = len({entry["brand"] for entry in getattr(pages, "models", {}).values()})
+            categories = dict.fromkeys(entry.get("category", entry["brand"])
+                                       for entry in getattr(pages, "models", {}).values())
             menus = len(self.state.get("model_menus", {}).get("messages", []))
             log.info("Прайс опубликован за %s: %d позиций, %d постов, разделов: %d, отдельных меню: %d, изменений: %d",
-                     day, len(selected), len(pages), brands, menus, changes)
+                     day, len(selected), len(pages), len(categories), menus, changes)
+            if categories and changes:
+                log.info("Разделы каталога: %s", ", ".join(categories))
             garmin = [item for item in selected if item.block == "Garmin"]
             if garmin:
                 log.info("Артикулы Garmin: %d из %d", sum(bool(garmin_article(item.title)) for item in garmin), len(garmin))

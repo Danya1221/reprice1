@@ -2228,7 +2228,7 @@ def render_block_lines(block, block_items, settings, overrides, closed=False, *,
 
             value = ("По запросу" if item.key in overrides.get("_request_only_keys", set())
                      else price_text(marked_price(item, settings, overrides), item.currency))
-            title = display_title(item)
+            title = clean(re.sub(r"🎮\ufe0f?", " ", display_title(item)))
             if item.block == "Garmin" and not GARMIN_ARTICLE.search(title):
                 title += " (арт. уточняется)"
             row = title + " — " + value
@@ -2633,9 +2633,8 @@ def tablet_layout_block(item):
     return model
 
 
-def catalog_model(item, default_block):
+def catalog_model(item, default_block, title):
     """Return a display label and its catalog section, independent of price or storage."""
-    title = clean(FLAGS.sub("", display_title(item)))
     iphone = iphone_model(title) if not item.accessory else ""
     if iphone:
         return "iPhone", iphone
@@ -2674,39 +2673,103 @@ def catalog_model(item, default_block):
     return brand, default_block
 
 
-CATALOG_DEDICATED_BRANDS = {"iPhone", "Samsung", "Apple", "Аксессуары", "Товары", "CPO", "ASIS"}
-CATALOG_SMALL_BRAND_SECTIONS = {
-    "Аудио": {"Bang & Olufsen", "Bose", "Bowers & Wilkins", "Harman Kardon",
-              "JBL", "Marshall", "Rode", "Sennheiser", "Sonos", "Soundcore"},
-    "Фото и видео": {"Canon", "DJI", "Fujifilm", "GoPro", "Insta360", "Kodak"},
-    "Часы и носимые устройства": {"Amazfit", "COROS", "Garmin", "Oura Ring"},
+CATALOG_CATEGORIES = (
+    "Смартфоны", "Планшеты", "Ноутбуки и ПК", "Часы и браслеты",
+    "Наушники", "Колонки и звук", "Приставки и игры", "Фото и видео",
+    "Бытовая техника", "Аксессуары", "Автоэлектроника", "Электронные книги",
+    "Умные очки", "ТВ и медиаплееры", "Конструкторы", "Прочая техника",
+)
+GAMING_BRANDS = {"Игры", "Meta Quest", "Nintendo", "PlayStation", "Steam", "Xbox"}
+GAMING_SECTIONS = ("Приставки", "VR-шлемы", "Игры", "Геймпады и аксессуары")
+SPEAKER_BRANDS = {
+    "Anker", "Bang & Olufsen", "Bose", "Bowers & Wilkins", "Harman Kardon",
+    "Harman Kardon / Bose", "JBL", "Marshall", "Sennheiser", "Sonos", "Soundcore",
+}
+CATEGORY_BRANDS = {
+    "Смартфоны": {"iPhone", "Samsung", "CPO", "ASIS", "Google", "Honor", "Huawei",
+                  "Infinix", "Motorola", "Nothing", "Nubia", "OnePlus", "OPPO", "POCO",
+                  "Realme", "Redmi", "Tecno", "Vivo", "Xiaomi"},
+    "Ноутбуки и ПК": {"Acer", "Lenovo", "Logitech"},
+    "Часы и браслеты": {"Amazfit", "COROS", "Garmin", "Oura Ring"},
+    "Фото и видео": {"Canon", "DJI", "DJI / Insta360", "Fujifilm", "GoPro", "Insta360",
+                      "Kodak", "Kodak / Fujifilm", "Sony"},
+    "Бытовая техника": {"Dreame", "Dyson", "Laifen", "Medicube", "Miele", "Roborock"},
     "Автоэлектроника": {"70mai", "SilverStone F1"},
     "Электронные книги": {"Amazon Kindle"},
-    "Аксессуары": {"Baseus"},
-    "Игры и консоли": {"Игры", "Meta Quest", "Nintendo", "PlayStation", "Steam", "Xbox"},
-    "Бытовая техника": {"Dreame", "Dyson", "Laifen", "Miele", "Roborock"},
-    "Смартфоны и планшеты": {"Honor", "Huawei", "Infinix", "Lenovo", "Motorola", "Nothing", "Nubia", "OnePlus", "OPPO",
-                              "POCO", "Realme", "Redmi", "Tecno", "Vivo", "Xiaomi"},
+    "Умные очки": {"Oakley Meta", "Ray-Ban Meta", "XREAL"},
+    "Конструкторы": {"LEGO"},
 }
+CATEGORY_BY_BRAND = {brand: category for category, brands in CATEGORY_BRANDS.items() for brand in brands}
+HEADPHONE_MODEL = re.compile(
+    r"\b(?:headphones?|headset|earbuds?|buds|airpods|earpods|tws|наушники|гарнитура|"
+    r"WH-\d|WF-\d|LinkBuds|ULT\s+Wear|QuietComfort|Arctis|BackBeat|"
+    r"Momentum|Accentum|IE\s*\d{2,3}|HD\s*\d{3}|PX[78]|ATH[- ]|WH[1-9]00|"
+    r"Free(?:Buds|Clip|Arc|Lace)|OpenRun|OpenFit|OpenMove|AirConduction|Shokz|"
+    r"JBL\s+(?:Tune|Live|Tour|Wave|Endurance|Vibe)|Nothing\s+Ear|Beoplay\s+H\d|"
+    r"Major\s+(?:IV|V|4|5)|Minor\s+(?:III|IV|3|4)|Monitor\s+(?:II|III)|"
+    r"Soundcore\s+(?:[QRP]\d|Space|Life|Liberty|Sport))", re.I,
+)
 CATALOG_SMALL_BRAND_LIMIT = 3
 
 
-def compact_catalog_sections(ordered_brands, brands, counts):
-    categories = {
-        brand.casefold(): section for section, members in CATALOG_SMALL_BRAND_SECTIONS.items() for brand in members
-    }
-    grouped = {}
-    for brand in ordered_brands:
-        section = brand
-        if brand not in CATALOG_DEDICATED_BRANDS and counts[brand] <= CATALOG_SMALL_BRAND_LIMIT:
-            section = categories.get(brand.casefold(), brand)
-            if brand == "Anker" and all("soundcore" in model for model in brands[brand]):
-                section = "Аудио"
-        if brand == "Sony" and all(re.search(r"\b(?:WH-|WF-|LinkBuds\b|ULT Wear\b)", model, re.I)
-                                   for model in brands[brand]):
-            section = "Аудио"
-        grouped.setdefault(section, []).append(brand)
-    return grouped
+def catalog_category(item, brand, title):
+    """Classify a public price row independently of supplier and markup groups."""
+    if re.search(r"\b(?:геймпад|джойстик|gamepad|joy[- ]?con|dual(?:sense|shock))\b", title, re.I):
+        return "Приставки и игры", "Геймпады и аксессуары"
+    gaming = brand in GAMING_BRANDS or bool(re.search(
+        r"\b(?:playstation|nintendo|xbox|steam\s+(?:deck|controller)|(?:meta|oculus)\s+quest)\b",
+        title, re.I,
+    ))
+    if gaming and not HEADPHONE_MODEL.search(title):
+        if item.accessory or re.search(
+            r"\b(?:контроллер|controller|case|чехол|dock|зарядная\s+станция)\b", title, re.I,
+        ):
+            return "Приставки и игры", "Геймпады и аксессуары"
+        if brand == "Игры" or re.search(r"\b(?:GTA\s*(?:6|VI)|game\s+disc|игра\s+для)\b|\((?:PS[45]|Xbox)\)", title, re.I):
+            return "Приставки и игры", "Игры"
+        if brand == "Meta Quest" or re.search(r"\b(?:Oculus|Meta)\s+Quest\b|\bPS\s*VR2?\b", title, re.I):
+            return "Приставки и игры", "VR-шлемы"
+        return "Приставки и игры", "Приставки"
+
+    if (item.accessory or item.block in {"Аксессуары", "Apple Accessories", "AirTag", "Baseus"}
+            or re.search(r"\b(?:EP[- ]?T\d{4}|power\s*bank|внешний\s+аккумулятор)\b", title, re.I)):
+        if re.search(r"\b(?:power\s*bank|pico\s*go|внешний\s+аккумулятор)\b", title, re.I):
+            return "Аксессуары", "Пауэрбанки"
+        if re.search(r"\b(?:case|cover|чехол|стекло|защитная\s+пл[её]нка)\b", title, re.I):
+            return "Аксессуары", "Чехлы и защита"
+        if re.search(r"\b(?:adapter|charger|hypercharge|power\s+adapter|кабель|переходник|"
+                     r"заряд\w*|USB[- ]?C|Type[- ]?C|EP[- ]?T\d+)\b", title, re.I):
+            return "Аксессуары", "Зарядки и кабели"
+        return "Аксессуары", ""
+
+    if HEADPHONE_MODEL.search(title) or item.block in {"AirPods", "Samsung Buds"}:
+        return "Наушники", ""
+    if item.block == "Apple TV" or re.search(r"\b(?:телевизор|smart\s*tv|oled\s*tv|qled\s*tv)\b", title, re.I):
+        return "ТВ и медиаплееры", ""
+    if brand in {"Rode", "PLAUD"} or re.search(r"\b(?:DJI\s+Mic|микрофон|microphone)\b", title, re.I):
+        return "Колонки и звук", "Микрофоны и диктофоны"
+    if (brand in SPEAKER_BRANDS or item.block == "Яндекс"
+            or re.search(r"\b(?:soundbar|speaker|саундбар|колонка|homepod|yandex station|яндекс\s+станция)\b",
+                         title, re.I)):
+        return "Колонки и звук", "Колонки и акустика"
+    if (brand in CATEGORY_BRANDS["Часы и браслеты"] or item.block.startswith("Apple Watch")
+            or re.search(r"\b(?:watch|fitbit|smart\s*band|mi\s*band|amazfit|фитнес[- ]браслет)\b", title, re.I)):
+        return "Часы и браслеты", ""
+    if item.block == "iPad" or re.search(r"\b(?:iPad|MatePad|(?:Galaxy|Samsung|Lenovo|Yoga)\s+Tab|"
+                                         r"планшет|Pad\s+(?:[A-Z]?\d|Air\b|Mini\b|Pro\b))", title, re.I):
+        return "Планшеты", ""
+    if (item.block in {"MacBook / iMac", "Mac mini", "Mac Studio"}
+            or re.search(r"\b(?:ноутбук|ноутбуки|монитор|laptop|macbook|imac|"
+                         r"(?:xiaomi|redmi|honor|huawei)\s+(?:magic|mate)?book)\b", title, re.I)):
+        return "Ноутбуки и ПК", ""
+    if brand == "Lenovo" and re.search(r"\bLegion\s+Y\d+\b", title, re.I):
+        return "Смартфоны", ""
+    if re.search(r"\b(?:robot\s+vacuum|пылесос|air\s+fryer|аэрогриль|воздухоочиститель|"
+                 r"humidifier|увлажнитель|электробритва|hair\s+dryer|весы|smart\s+scale)\b", title, re.I):
+        return "Бытовая техника", ""
+    if re.search(r"\b(?:dash\s+cam|видеорегистратор|wireless\s+car\s+charger|car\s+charger)\b", title, re.I):
+        return "Автоэлектроника", ""
+    return CATEGORY_BY_BRAND.get(brand, "Прочая техника"), ""
 
 
 def compact_brand_batches(sections, heading, *, closed=False):
@@ -2725,78 +2788,79 @@ def compact_brand_batches(sections, heading, *, closed=False):
 
 
 def render_model_catalog(items, settings, overrides, closed):
-    groups = {}
-    for item in items:
-        groups.setdefault(item.block, []).append(item)
-
-    brands = {}
+    categories = {}
     counts = {}
-    for block in ordered_blocks(groups):
-        for item in sorted(groups[block], key=lambda item: item.title.casefold()):
-            brand, label = catalog_model(item, block)
-            layout = tablet_layout_block(item) if block in {"Huawei", "Xiaomi"} else samsung_network_block(item)
-            models = brands.setdefault(brand, {})
+    for item in sorted(items, key=lambda item: item.title.casefold()):
+        title = clean(FLAGS.sub("", display_title(item)))
+        brand, label = catalog_model(item, item.block, title)
+        category, subsection = catalog_category(item, brand, title)
+        if category == "Смартфоны":
             counts[brand] = counts.get(brand, 0) + 1
-            model = models.setdefault(label.casefold(), (label, {}))
-            model[1].setdefault(layout, []).append(item)
-
-    order = overrides.get("physical_order", [])
-    ranks = {clean(label).casefold(): i for i, label in enumerate(order)}
-    for label, rank in list(ranks.items()):
-        base = re.sub(r"\s+·\s+\d+$", "", label)
-        ranks[base] = min(rank, ranks.get(base, rank))
-
-    def model_rank(label):
-        return ranks.get(label.casefold(), len(order))
-
-    def brand_rank(brand):
-        saved = [
-            rank for label, rank in ranks.items()
-            if any(physical_brand_label(part).casefold() == brand.casefold() for part in label.split("•"))
-        ]
-        return min(saved + [model_rank(label) for label, _ in brands[brand].values()], default=len(order))
+        groups = categories.setdefault(category, {})
+        sections = groups.setdefault(brand, {})
+        layout = tablet_layout_block(item) if item.block in {"Huawei", "Xiaomi"} else samsung_network_block(item)
+        sections.setdefault((subsection, label), {}).setdefault(layout, []).append(item)
 
     pages = PhysicalPages()
-    grouped_brands = compact_catalog_sections(sorted(brands, key=brand_rank), brands, counts)
+    for category in CATALOG_CATEGORIES:
+        groups = categories.get(category, {})
+        buckets = {}
+        for brand, sections in groups.items():
+            own_phone_post = category == "Смартфоны" and (
+                brand in {"iPhone", "Samsung"} or counts[brand] > CATALOG_SMALL_BRAND_LIMIT
+            )
+            heading = brand if own_phone_post else category
+            for (subsection, label), by_layout in sections.items():
+                detail = subsection or label
+                bucket = buckets.setdefault(heading, {})
+                for layout, offers in by_layout.items():
+                    bucket.setdefault(detail, {}).setdefault(layout, []).extend(offers)
 
-    def section_rank(entry):
-        name, members = entry
-        return ranks.get(name.casefold(), min(map(brand_rank, members)))
-
-    for section, section_brands in sorted(grouped_brands.items(), key=section_rank):
-        brand_sections = []
-        for brand in section_brands:
-            for label, blocks in sorted(brands[brand].values(), key=lambda model: model_rank(model[0])):
+        for heading, sections in buckets.items():
+            chunks = []
+            details = list(sections)
+            if category == "Приставки и игры":
+                details.sort(key=GAMING_SECTIONS.index)
+            for detail in details:
                 if closed:
-                    brand_sections.append({"title": label, "body": "Продажи закрыты", "compact": True})
+                    chunks.append({"title": detail, "body": "Продажи закрыты", "compact": True})
                     continue
-                sections = []
-                for block, choices in blocks.items():
+                section = []
+                for block, choices in sections[detail].items():
                     lines = render_block_lines(
-                        block, choices, settings, overrides, samsung_model=brand == "Samsung",
+                        block, choices, settings, overrides, samsung_model=block.startswith("Samsung"),
                         show_tablet_headings=False,
                     )
-                    heading = block if block in {"CPO", "ASIS", "Samsung Watch Bluetooth", "Samsung Watch LTE"} else label
-                    sections.extend(section_chunks(heading, lines, limit=3300))
-                compact = sum(map(len, blocks.values())) <= CATALOG_SMALL_BRAND_LIMIT
-                menu_label = label
-                if section != brand and not label.casefold().startswith(brand.casefold()):
-                    menu_label = f"{brand} · {label}"
-                for batch in split_bundle_sections(sections, "", limit=3500, heading=label):
-                    body = build_physical_message(batch, heading=label).split("\n\n", 1)[1]
-                    brand_sections.append({"title": menu_label, "body": body, "compact": compact})
+                    subheading = block if block in {"CPO", "ASIS", "Samsung Watch Bluetooth", "Samsung Watch LTE"} else detail
+                    section.extend(section_chunks(subheading, lines, limit=3300))
+                compact = detail not in GAMING_SECTIONS and sum(map(len, sections[detail].values())) <= CATALOG_SMALL_BRAND_LIMIT
+                for batch in split_bundle_sections(section, "", limit=3500, heading=detail):
+                    body = build_physical_message(batch, heading=detail).split("\n\n", 1)[1]
+                    chunks.append({"title": detail, "body": body, "compact": compact})
 
-        occurrences = {}
-        for index, batch in enumerate(compact_brand_batches(brand_sections, section, closed=closed)):
-            key = hashlib.sha256(f"brand|{section.casefold()}|{index}".encode()).hexdigest()[:16] + ":0"
-            order_label = section if not index else f"{section} · {index + 1}"
-            model_labels = []
-            for title in dict.fromkeys(section["title"] for section in batch):
-                count = occurrences[title] = occurrences.get(title, 0) + 1
-                model_labels.append(title if count == 1 else f"{title} · {count}")
-            pages[key] = build_physical_message(batch, heading=section)
-            pages.labels[key] = order_label
-            pages.models[key] = {"brand": section, "label": order_label, "model_labels": model_labels}
+            occurrences = {}
+            for index, batch in enumerate(compact_brand_batches(chunks, heading, closed=closed)):
+                key = hashlib.sha256(f"category|{category}|{heading}|{index}".encode()).hexdigest()[:16] + ":0"
+                order_label = heading if not index else f"{heading} · {index + 1}"
+                model_labels = []
+                for title in dict.fromkeys(part["title"] for part in batch):
+                    count = occurrences[title] = occurrences.get(title, 0) + 1
+                    model_labels.append(title if count == 1 else f"{title} · {count}")
+                pages[key] = build_physical_message(batch, heading=heading)
+                pages.labels[key] = order_label
+                pages.models[key] = {"category": category, "brand": heading, "label": order_label,
+                                     "model_labels": model_labels}
+
+    ranks = {clean(label).casefold(): i for i, label in enumerate(overrides.get("physical_order", []))}
+    last_brand_rank = {}
+    for key, label in pages.labels.items():
+        if label.casefold() in ranks:
+            brand = pages.models[key]["brand"]
+            last_brand_rank[brand] = max(last_brand_rank.get(brand, -1), ranks[label.casefold()])
+    for key in sorted(pages, key=lambda key: ranks.get(
+        pages.labels[key].casefold(), last_brand_rank.get(pages.models[key]["brand"], len(ranks))
+    )):
+        pages.move_to_end(key)
     return pages
 
 

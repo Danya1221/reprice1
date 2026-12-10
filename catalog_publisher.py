@@ -3,15 +3,17 @@ import asyncio
 import html
 import json
 import re
+from collections import Counter
 
 from bot_publisher import digest, is_missing_message_error
 from first_message_publisher import PinnedBotAPIPublisher
-from prices import iphone_bundle_key, physical_message_labels, physical_page_labels, physical_order_label
+from prices import CATALOG_CATEGORIES, iphone_bundle_key, physical_message_labels, physical_page_labels, physical_order_label
 
 
-CATALOG_TEXT = "🗂 КАТАЛОГ — выбери бренд или раздел\nСкопируй позицию вместе с ценой и пришли её менеджеру."
+CATALOG_TEXT = "🗂 КАТАЛОГ\nВыбери раздел. Чтобы заказать, пришли строку с ценой менеджеру."
 MODEL_MENUS = "model_menus"
 MENU_PAGE_SIZE = 80
+SECTION_PAGE_SIZE = 12
 
 
 def message_link(chat_id, message_id, username=""):
@@ -242,17 +244,29 @@ class CatalogPublisher(PinnedBotAPIPublisher):
         for key in pages:
             if key in models:
                 model = models[key]
-                labels = model.get("model_labels") or [model["label"]]
-                brand = model["brand"]
-                groups.setdefault(brand, []).append((key, post_link_label(brand, labels)))
+                category = model.get("category", model["brand"])
+                groups.setdefault(category, []).append(key)
         batches = []
         direct = []
-        for brand, keys in groups.items():
+        for category, keys in groups.items():
             if len(keys) == 1:
-                direct.append(keys[0][0])
+                direct.append(keys[0])
                 continue
-            chunks = [keys[i:i + MENU_PAGE_SIZE] for i in range(0, len(keys), MENU_PAGE_SIZE)]
-            batches.extend((brand, index, len(chunks), chunk) for index, chunk in enumerate(chunks))
+            brand_counts = Counter(models[key]["brand"] for key in keys)
+            links = []
+            for key in keys:
+                model = models[key]
+                brand = model["brand"]
+                labels = model.get("model_labels") or [model["label"]]
+                if brand == category:
+                    label = post_link_label(brand, labels)
+                elif brand_counts[brand] == 1:
+                    label = brand
+                else:
+                    label = f"{brand} · {post_link_label(brand, labels)}"
+                links.append((key, label))
+            chunks = [links[i:i + SECTION_PAGE_SIZE] for i in range(0, len(links), SECTION_PAGE_SIZE)]
+            batches.extend((category, index, len(chunks), chunk) for index, chunk in enumerate(chunks))
         return batches, models, direct
 
     async def _prepare_model_menus(self, count):
@@ -301,21 +315,21 @@ class CatalogPublisher(PinnedBotAPIPublisher):
     async def _update_model_menus(self, batches, records, catalog_id):
         manifest = self.state.get("published", {}).get("messages", {})
         changes = 0
-        for position, (brand, index, count, keys) in enumerate(batches):
+        for position, (category, index, count, keys) in enumerate(batches):
             buttons = [
                 {"text": label,
                  "url": message_link(self.target, manifest[key]["id"])}
                 for key, label in keys
             ]
             rows = [[button] for button in buttons]
-            text = f"{brand}\nВыбери часть прайса"
+            text = category
             if count > 1:
                 text += f"\nСтраница {index + 1} из {count}"
                 links = []
                 if index > 0:
-                    links.append({"text": "‹ Модели", "url": message_link(self.target, records[position - 1]["id"])})
+                    links.append({"text": "‹ Назад", "url": message_link(self.target, records[position - 1]["id"])})
                 if index + 1 < count:
-                    links.append({"text": "Модели ›", "url": message_link(self.target, records[position + 1]["id"])})
+                    links.append({"text": "Дальше ›", "url": message_link(self.target, records[position + 1]["id"])})
                 rows.append(links)
             rows.append([{"text": "‹ К каталогу", "url": message_link(self.target, catalog_id)}])
             changes += await self._catalog_entry(records, position, text, rows, MODEL_MENUS)
@@ -393,7 +407,7 @@ class CatalogPublisher(PinnedBotAPIPublisher):
         apple_labels = [apple_catalog_label(content) for content in contents
                         if page_title(content).casefold().strip() == "apple"]
         label_counts = {}
-        brands_added = set()
+        categories_added = set()
 
         for (key, content), title in zip(pages.items(), labels):
             if key not in manifest:
@@ -421,18 +435,19 @@ class CatalogPublisher(PinnedBotAPIPublisher):
                      "message_id": int(manifest[key]["id"])}
             model = models.get(key)
             if model:
-                brand = model["brand"]
+                category = model.get("category", model["brand"])
                 entry.update(model, label=model["label"])
-                if brand not in brands_added:
-                    destination = model_menus.get(brand, manifest[key]["id"])
-                    buttons.append({"text": brand, "url": message_link(self.target, destination)})
-                    brands_added.add(brand)
+                if category not in categories_added:
+                    destination = model_menus.get(category, manifest[key]["id"])
+                    buttons.append({"text": category, "url": message_link(self.target, destination)})
+                    categories_added.add(category)
             else:
                 buttons.append({"text": label, "url": link})
             navigation.append(entry)
 
-        # Preserve the exact physical post order. The catalog is navigation to
-        # those posts, so it must not reorder or rename them independently.
+        if any(model.get("category") for model in models.values()):
+            ranks = {category: index for index, category in enumerate(CATALOG_CATEGORIES)}
+            buttons.sort(key=lambda button: ranks.get(button["text"], len(ranks)))
         batches = [buttons[start:start + MENU_PAGE_SIZE] for start in range(0, len(buttons), MENU_PAGE_SIZE)] or [[]]
         changes = 0
 
