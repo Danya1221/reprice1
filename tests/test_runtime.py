@@ -14,7 +14,7 @@ from config import Settings, Source
 from control_catalog import CatalogController
 from control_botapi import BotAPIController, moscow_time
 from prices import Item, ParseResult, parse_documents, physical_page_labels
-from runtime import SyncService, is_open, LoginRequired, merge_lowest, sync_due
+from runtime import SyncService, is_open, LoginRequired, merge_lowest, sync_due, timestamp
 from state import StateStore
 
 
@@ -65,6 +65,57 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1 позиций", result)
         pages = self.service.publisher.publish.call_args.args[0]
         self.assertIn("60 000", next(iter(pages.values())))
+
+    async def test_daily_history_keeps_each_supplier_and_never_promotes_previous_prices(self):
+        first_day = datetime(2026, 12, 9, 20, 50, tzinfo=timezone.utc).timestamp()
+        second_day = first_day + 600
+        other = parse_documents(["Samsung Galaxy S26 12/256 Black — 65000"]).items[0]
+        updated = parse_documents(["Samsung Galaxy S26 12/256 Black — 66000"]).items[0]
+        backup = parse_documents(["Samsung Galaxy S26 12/256 Black — 67000"]).items[0]
+        self.service.readers[0].fetch.return_value = ParseResult([self.item], [])
+        self.service.readers[1].fetch.return_value = ParseResult([other], [])
+        with patch("runtime.time.time", return_value=first_day), patch("runtime.is_open", return_value=True):
+            await self.service.sync()
+        self.state.set("published", {"messages": {"old": {"id": 13}}})
+        self.service.readers[0].fetch.side_effect = ConnectionError("недоступен")
+        self.service.readers[1].fetch.return_value = ParseResult([updated], [])
+        with patch("runtime.time.time", return_value=second_day), patch("runtime.is_open", return_value=True):
+            await self.service.sync()
+            self.service.publisher.hide_existing.assert_awaited_once()
+            self.assertEqual([item.price for item in self.service.cached_items()], [66000])
+            body = "\n".join(self.service.publisher.publish.await_args.args[0].values())
+            self.assertIn("66 000", body)
+            self.assertNotIn("60 000", body)
+            self.service.readers[0].fetch.side_effect = None
+            self.service.readers[0].fetch.return_value = ParseResult([updated], [])
+            self.service.readers[1].fetch.return_value = ParseResult([backup], [])
+            await self.service.sync()
+        reloaded = StateStore(self.state.path)
+        previous = reloaded.get_price_history("2026-12-09")
+        current = reloaded.get_price_history("2026-12-10")
+        self.assertEqual(next(iter(previous["@two"]["offers"].values()))["prices"][0]["price"], "65000")
+        rows = next(iter(current["@two"]["offers"].values()))["prices"]
+        self.assertEqual([row["price"] for row in rows], ["66000", "67000"])
+        self.assertEqual(next(iter(current["@one"]["offers"].values()))["prices"][0]["price"], "66000")
+        self.assertEqual(self.state.get("published_items"), 1)
+
+        controller = BotAPIController("token", self.service, [42])
+        controller.send = AsyncMock()
+        await controller.handle_message({"from": {"id": 42}, "chat": {"id": 42, "type": "private"},
+                                         "text": "/history 2026-12-10 Samsung S26"})
+        response = controller.send.await_args.args[1]
+        self.assertIn("66 000", response)
+        self.assertIn("67 000", response)
+        self.assertNotIn("65 000", response)
+
+    async def test_unverified_legacy_feed_is_not_republished_on_upgrade(self):
+        self.state.set("sources", {"@two": {"status": "open", "last_success": timestamp(),
+                                            "items": [self.item.to_dict()]}})
+        self.state.set("published", {"messages": {"old": {"id": 13}}})
+        self.state.set("published_price_sources", {"time": timestamp(), "rows": []})
+        self.assertEqual(self.service.cached_items(), [])
+        await self.service.hide_previous_price_day()
+        self.service.publisher.hide_existing.assert_awaited_once()
 
     async def test_published_price_source_and_search_use_successful_publication(self):
         with patch("runtime.is_open", return_value=True):
@@ -933,7 +984,9 @@ Xiaomi Mi 17 Ultra 16/1024GB White 🇷🇺 — 106 500
 Xiaomi Mi 17 Ultra 16/512GB Black 🇪🇺 — 93 000
 Xiaomi Mi 17 Ultra 16/512GB Starlit Green 🇪🇺 — 93 500
 Xiaomi Mi 17 Ultra 16/512GB White 🇪🇺 — 96 000''']).items
-        self.state.set("sources", {"@two": {"status": "open", "items": [item.to_dict() for item in rows]}})
+        self.state.set("sources", {"@two": {
+            "status": "open", "price_day": self.service.price_day(), "items": [item.to_dict() for item in rows],
+        }})
         await self.service.render()
         text = "\n".join(self.service.publisher.publish.await_args.args[0].values())
         self.assertEqual(re.findall(r"<code>Xiaomi 17 Ultra (.*?)</code>", text), [

@@ -31,7 +31,11 @@ class CatalogController(ChannelController):
         catalog = self.service.cached_items(include_closed=True)
         options = self.service.options()
         selected = select_items(catalog, self.service.settings, options)
-        pages = render_blocks(selected, self.service.settings, options)
+        publisher = getattr(self.service, "publisher", None)
+        pages = render_blocks(
+            selected, self.service.settings, options,
+            samsung_models=bool(getattr(publisher, "supports_samsung_models", False)),
+        )
         return physical_page_labels(pages)
 
     def published_navigation(self):

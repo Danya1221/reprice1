@@ -1189,6 +1189,7 @@ class ParseResult:
     items: list
     rejected: list
     closed: bool = False
+    day: str | None = None
 
 
 def _price_lines_with_priority(documents, document_priorities=None):
@@ -1571,6 +1572,22 @@ def samsung_phone_group(title):
     return None
 
 
+def samsung_model_page(item):
+    if not item.block.startswith("Samsung") or item.accessory:
+        return ""
+    model = samsung_phone_group(item.title)
+    if not model:
+        return ""
+    if model[0] == "a":
+        name = f"A{model[2]}{model[3].upper()}"
+    elif model[0] == "s":
+        suffix = ("", " FE", "+", " Edge", " Ultra")[model[2]]
+        name = f"S{model[1]}{suffix}"
+    else:
+        name = f"Z {model[1].title()} {model[2]}"
+    return f"Samsung Galaxy {name}"
+
+
 def samsung_colour_sort(title):
     """Visual grouping only: never use approximate colour names to merge stock."""
     text = FLAGS.sub("", clean(title)).casefold().replace("ё", "е")
@@ -1885,7 +1902,7 @@ def xiaomi_item_sort(item):
     return (0, natural, storage, ram, title.casefold())
 
 
-def render_block_lines(block, block_items, settings, overrides, closed=False):
+def render_block_lines(block, block_items, settings, overrides, closed=False, *, samsung_model=False):
     if closed:
         return ["Продажи закрыты"]
 
@@ -1982,7 +1999,7 @@ def render_block_lines(block, block_items, settings, overrides, closed=False):
                         lines.append("")
                     last_dyson_model = current_model
 
-            if block == "Samsung A + S25":
+            if block == "Samsung A + S25" and not samsung_model:
                 samsung_section = "Samsung S25" if re.search(r"\bS\s*25\b", item.title, re.I) else "Samsung A"
                 if samsung_section != last_samsung_section:
                     if last_samsung_section is not None and lines and lines[-1] != "":
@@ -2109,7 +2126,7 @@ def build_physical_message(sections, bundle=""):
         return ""
     if len(sections) == 1 and not bundle:
         section = sections[0]
-        heading = physical_brand_label(section["title"])
+        heading = section["title"] if section.get("standalone") else physical_brand_label(section["title"])
         if heading != section["title"]:
             return (
                 "<b>" + html.escape(heading) + "</b>\n\n"
@@ -2211,6 +2228,11 @@ def pack_physical_sections(sections, limit=3950):
     index = 0
     while index < len(sections):
         section = sections[index]
+        if section.get("standalone"):
+            flush_pending()
+            physical.append(("", [section]))
+            index += 1
+            continue
         bundle = iphone_bundle_key(section["title"])
         if bundle:
             flush_pending()
@@ -2417,7 +2439,7 @@ def tablet_layout_block(item):
     return model
 
 
-def render_blocks(items, settings, overrides=None, closed=False):
+def render_blocks(items, settings, overrides=None, closed=False, *, samsung_models=False):
     """Render logical sections, pack them, then order the real Telegram messages."""
     overrides = overrides or {}
     groups = OrderedDict()
@@ -2425,6 +2447,8 @@ def render_blocks(items, settings, overrides=None, closed=False):
         block = item.block
         if not closed:
             block = tablet_layout_block(item) if block in {"Huawei", "Xiaomi"} else samsung_network_block(item)
+        if samsung_models and samsung_model_page(item):
+            block = samsung_block(item.title) or block
         groups.setdefault(block, []).append(item)
 
     # Old block_order contained parser-level names such as Mac mini, AirPods or
@@ -2433,9 +2457,20 @@ def render_blocks(items, settings, overrides=None, closed=False):
     names = ordered_blocks(groups, [])
     logical_sections = []
     for block in names:
-        lines = render_block_lines(block, groups[block], settings, overrides, closed=closed)
-        chunk_limit = 1800 if physical_section_family(block) == "apple" else (3700 if block == "Samsung" else 3200)
-        logical_sections.extend(section_chunks(block, lines, limit=chunk_limit))
+        page_groups = {}
+        for item in groups[block]:
+            title = samsung_model_page(item) if samsung_models else ""
+            page_groups.setdefault(title, []).append(item)
+        for title, block_items in page_groups.items():
+            lines = render_block_lines(
+                block, block_items, settings, overrides, closed=closed, samsung_model=bool(title)
+            )
+            chunk_limit = 1800 if physical_section_family(block) == "apple" else 3700 if title or block == "Samsung" else 3200
+            chunks = section_chunks(title or block, lines, limit=chunk_limit)
+            if title:
+                for chunk in chunks:
+                    chunk["standalone"] = True
+            logical_sections.extend(chunks)
 
     built = []
     for bundle, sections in pack_physical_sections(logical_sections):

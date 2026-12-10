@@ -467,6 +467,50 @@ Z Fold 7 12/256 Black — 120000"""]).items
         self.assertEqual(len(samsung), 1)
         self.assertTrue(samsung[0].get("url"))
 
+    async def test_channel_samsung_menu_links_to_models_and_every_price_post_links_back(self):
+        entries = [
+            "Samsung Galaxy A56 8/256 Black — 35000",
+            "Samsung Galaxy Z Fold 7 12/256 Black — 120000",
+            "Samsung Galaxy S26 Ultra 12/512 Black — 90000",
+            *(f"Samsung Galaxy S26 12/256 Color{index} — {65000 + index}" for index in range(100)),
+        ]
+        items = parse_documents(["\n".join(entries)]).items
+        service = SyncService(None, Settings(), self.state)
+        service.publisher = self.publisher
+        count, _ = await service.render(items=items)
+        self.assertEqual(count, len(entries))
+        menu = self.state.get("samsung_menu")["messages"][0]
+        menu_link = f"https://t.me/c/777/{menu['id']}"
+        root = self.catalog_edit()["reply_markup"]["inline_keyboard"]
+        self.assertEqual(root, [[{"text": "Samsung", "url": menu_link}]])
+        manifest = self.state.get("published")["messages"]
+        buttons = {button["text"]: button["url"] for row in menu["keyboard"] for button in row}
+        self.assertTrue({"Galaxy A56", "Galaxy Z Fold 7", "Galaxy S26 Ultra",
+                         "Galaxy S26", "Galaxy S26 · 2"} <= buttons.keys())
+        self.assertEqual(set(buttons.values()), {f"https://t.me/c/777/{row['id']}" for row in manifest.values()})
+        self.assertEqual(sum(row["content"].count("<code>") for row in manifest.values()), len(entries))
+        for row in manifest.values():
+            self.assertEqual(row["reply_markup"], {
+                "inline_keyboard": [[{"text": "‹ К выбору моделей", "url": menu_link}]],
+            })
+
+        old_menu_id = menu["id"]
+        original_api = self.publisher.api
+
+        async def deleted_menu(method, **payload):
+            if method == "editMessageText" and payload["message_id"] == old_menu_id:
+                raise RuntimeError("Bad Request: message to edit not found")
+            return await original_api(method, **payload)
+
+        self.publisher.api = deleted_menu
+        await service.render(items=items)
+        new_menu = self.state.get("samsung_menu")["messages"][0]
+        self.assertNotEqual(new_menu["id"], old_menu_id)
+        latest = self.state.get("published")["messages"]
+        for row in latest.values():
+            self.assertEqual(row["reply_markup"]["inline_keyboard"][0][0]["url"],
+                             f"https://t.me/c/777/{new_menu['id']}")
+
     async def test_catalog_keeps_base_groups_compact_and_iphone_models_direct(self):
         items = parse_documents(["""iPhone 16 128 Black — 60000
 iPhone 16 Plus 128 Black — 70000

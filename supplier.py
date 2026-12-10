@@ -5,12 +5,14 @@ import re
 import time
 from collections import deque
 from contextlib import suppress
+from datetime import datetime, timezone
 
 from telethon import events, functions, utils
 from telethon.errors import BotResponseTimeoutError
 from telethon.tl import types
 
 from prices import CLOSED, ParseResult, parse_documents, price_lines, split_price, clean, brand_of, ACCESSORY
+from price_history import price_day
 
 
 class SupplierTimeout(RuntimeError):
@@ -323,9 +325,6 @@ class SupplierReader:
                 self.entity, limit=self.settings.history_limit)]
             if not messages:
                 return []
-            latest = next((m for m in messages if (m.raw_text or "").strip() or m.document), None)
-            if latest and self.is_closed_text(latest.raw_text):
-                return [latest]
             # Static supplier channels may contain more than 300 live price posts.
             # Unlike the action snapshot, this read must cover the full configured feed.
             if len(messages) >= self.settings.history_limit:
@@ -447,6 +446,7 @@ class SupplierReader:
     async def fetch(self):
         self.last_read_stats = None
         messages = await self.expand_catalog(await self.messages())
+        day = price_day(self.settings.timezone, datetime.now(timezone.utc))
         self.last_read_stats = {
             "messages": len(messages), "parsed": None, "price_rows": None,
             "text_posts": 0, "ignored_media": 0,
@@ -457,6 +457,8 @@ class SupplierReader:
         priorities = []
         for index, message in enumerate(messages):
             updated = getattr(message, "edit_date", None) or getattr(message, "date", None)
+            if updated and price_day(self.settings.timezone, updated) != day:
+                continue
             priority = (updated.timestamp() if updated else 0, index)
             if is_photo_or_video(message):
                 # Ignore both the media and its caption, even if it looks
@@ -506,7 +508,7 @@ class SupplierReader:
                     split_price(line, self.settings.currency) is not None
                     for line in price_lines(documents))
                 self.last_read_stats["parsed"] = 0
-                return parse_documents(["Продажи закрыты"], self.settings.currency)
+                return ParseResult([], [], closed=True, day=day)
         fallback_block = (
             "Dyson" if self.source.mode == "feed"
             and re.search(r"\bdyson\b", self.source.label, re.I) else ""
@@ -515,6 +517,7 @@ class SupplierReader:
         # edit/post time only when choosing between duplicate feed entries.
         result = parse_documents(documents, self.settings.currency, fallback_block=fallback_block,
                                  document_priorities=priorities if self.source.mode == "feed" else None)
+        result.day = day
         # The parser merges repeated SKU rows. Record both counts so a
         # small catalog can be distinguished from a small number of prices.
         self.last_read_stats["price_rows"] = sum(
@@ -525,7 +528,7 @@ class SupplierReader:
         if not result.items and any(self.is_closed_text(text) for text in documents):
             result.closed = True
         if self.source.mode == "feed" and not result.items and not result.closed and not self.last_read_stats["price_rows"]:
-            return ParseResult([], [])
+            return result
         if not result.items and not result.closed:
             raise RuntimeError("В ответе нет распознанных товаров. Прайс в канале сохранён")
         return result

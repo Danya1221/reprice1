@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from telethon import errors, utils
 
 from config import Source
+from price_history import price_day, record_prices
 
 from prices import (
     FLAGS, ASIS, CPO, Item, clean, identity, iphone_model, sim_type, resolve_iphone_sim, merge_physical_order, physical_brand_label,
@@ -59,7 +60,7 @@ def is_open(settings, now=None):
 
 
 def timestamp():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="seconds")
 
 
 def macbook_neo_merge_key(item):
@@ -375,6 +376,19 @@ class SyncService:
         self.supernova_auto_task = None
         self.supernova_wake = asyncio.Event()
 
+    def price_day(self, observed=None):
+        return price_day(self.settings.timezone, time.time() if observed is None else observed)
+
+    async def hide_previous_price_day(self):
+        published = self.state.get("published_price_sources") or {}
+        pending_day = self.state.get("publishing_price_day")
+        published_day = pending_day or published.get("day")
+        if (self.state.get("published") and (pending_day or self.state.get("published_items") != 0)
+                and published_day != self.price_day()):
+            await self.publisher.hide_existing()
+            self.state.update({"published_items": 0, "publishing_price_day": None,
+                               "published_price_sources": {"time": timestamp(), "rows": []}})
+
     def supernova_items(self, now=None):
         now = time.time() if now is None else now
         settings = self.state.get("supernova_settings", {})
@@ -384,7 +398,8 @@ class SyncService:
                 or snapshot.get("account_id") != self.supernova_verified_account):
             return []
         return [Item.from_dict(row["item"]) for row in snapshot.get("offers", [])
-                if 0 <= now - row.get("seen", 0) <= FRESH_SECONDS]
+                if 0 <= now - row.get("seen", 0) <= FRESH_SECONDS
+                and self.price_day(row.get("seen", 0)) == self.price_day(now)]
 
     def supernova_expired_items(self, now=None):
         now = time.time() if now is None else now
@@ -394,7 +409,7 @@ class SyncService:
                 or (self.supernova_verified_account and snapshot.get("account_id") != self.supernova_verified_account)):
             return []
         return [Item.from_dict(row["item"]) for row in snapshot.get("offers", [])
-                if (now >= row.get("seen", 0) and
+                if (now >= row.get("seen", 0) and self.price_day(row.get("seen", 0)) == self.price_day(now) and
                     (not self.supernova_verified_account or now - row.get("seen", 0) > FRESH_SECONDS))]
 
     async def configure_supernova(self, slot=None):
@@ -591,6 +606,10 @@ class SyncService:
                             offers.pop(key, None)
                         for item in items:
                             offers[item.key] = {"item": item.to_dict(), "seen": observed}
+                        record_prices(
+                            self.state, self.price_day(observed), f"supernova:{slot}:{account_id}",
+                            f"Supernova · аккаунт {slot}", items, observed,
+                        )
                         self.state.set("supernova_snapshot", {"bot": SUPERNOVA_BOT, "slot": slot, "account_id": account_id,
                                        "message_id": candidate.id, "file_time": observed,
                                        "offers": list(offers.values()), "count": len(items)})
@@ -976,6 +995,7 @@ class SyncService:
 
     def cached_items(self, include_closed=False):
         cache = self.state.get("sources", {})
+        day = self.price_day()
         groups = []
         for slot in (1, 2):
             if slot == 2 and not self.account_configured(2):
@@ -986,7 +1006,7 @@ class SyncService:
                 value = cache.get(self.source_cache_key(source, slot), {})
                 if value.get("status") in ("closed", "empty") and not include_closed:
                     continue
-                if value.get("items"):
+                if value.get("items") and (include_closed or value.get("price_day") == day):
                     groups.append(self.source_items(source, [Item.from_dict(item) for item in value["items"]]))
         groups.append(self.supernova_items())
         return merge_lowest(groups)
@@ -995,6 +1015,7 @@ class SyncService:
         """Record evidence for the exact prices about to be published."""
         offers = []
         cache = self.state.get("sources", {})
+        day = self.price_day()
         for slot in (1, 2):
             if slot == 2 and not self.account_configured(2):
                 continue
@@ -1002,7 +1023,8 @@ class SyncService:
                 if not self.source_visible(source, slot):
                     continue
                 value = cache.get(self.source_cache_key(source, slot), {})
-                if value.get("status") != "open" or (fresh_only and value.get("error")):
+                if (value.get("price_day") != day or value.get("status") != "open"
+                        or (fresh_only and value.get("error"))):
                     continue
                 for item in self.source_items(source, [Item.from_dict(row) for row in value.get("items", [])]):
                     offers.append((resolve_iphone_sim(item), f"{source.label} · аккаунт {slot}", value.get("last_success"), value.get("error")))
@@ -1022,11 +1044,12 @@ class SyncService:
                          "sources": [] if requested else index.get((comparison_key(item, conflicts), item.price), [])})
         return rows
 
-    async def render(self, closed=False, items=None):
+    async def render(self, closed=False, items=None, *, day=None):
+        day = day or self.price_day()
         options = self.options()
         if options.get("availability_hidden", False):
             changes = await self.publisher.hide_existing()
-            self.state.update({"last_publish": timestamp(), "published_items": 0})
+            self.state.update({"last_publish": timestamp(), "published_items": 0, "publishing_price_day": None})
             return 0, changes
         original_order = options.get("physical_order")
         if "physical_order" not in options:
@@ -1057,7 +1080,7 @@ class SyncService:
             catalog = list(catalog) + request_only
         if closed and not catalog:
             changes = await self.publisher.hide_existing()
-            self.state.update({"last_publish": timestamp(), "published_items": 0})
+            self.state.update({"last_publish": timestamp(), "published_items": 0, "publishing_price_day": None})
             return 0, changes
         selected = select_items(catalog, self.settings, options)
         if not closed:
@@ -1069,7 +1092,10 @@ class SyncService:
             selected = [item for item in selected if id(item) in active_keys | expired_keys]
             selected = unique_public_offers(selected, request_keys, prefer_hi=options.get("hi_markup_rub") is not None)
         render_options = {**options, "_request_only_keys": {item.key for item in request_only}}
-        pages = render_blocks(selected, self.settings, render_options, closed=closed)
+        pages = render_blocks(
+            selected, self.settings, render_options, closed=closed,
+            samsung_models=bool(getattr(self.publisher, "supports_samsung_models", False)),
+        )
         if not closed:
             rendered_rows = sum(content.count("<code>") for content in pages.values())
             if rendered_rows != len(selected):
@@ -1082,7 +1108,16 @@ class SyncService:
         if not closed:
             order = merge_physical_order(options.get("physical_order", []), physical_page_labels(pages))
             price_sources = self.price_sources_snapshot(selected, render_options["_request_only_keys"], options, fresh_only=items is not None)
+            if day != self.price_day():
+                await self.hide_previous_price_day()
+                return 0, 0
+            self.state.set("publishing_price_day", day)
         changes = await self.publisher.publish(pages)
+        if not closed and day != self.price_day():
+            changes += await self.publisher.hide_existing()
+            self.state.update({"published_items": 0, "publishing_price_day": None,
+                               "published_price_sources": {"time": timestamp(), "rows": []}})
+            return 0, changes
         if not closed:
             latest_options = self.options()
             # Do not overwrite a manual reorder saved while publication ran.
@@ -1090,8 +1125,8 @@ class SyncService:
                 latest_options["physical_order"] = order
                 self.state.set("options", latest_options)
         update = {"last_publish": timestamp(), "published_revision": deployed_revision(),
-                  "published_items": 0 if closed else len(selected)}
-        update["published_price_sources"] = {"time": timestamp(), "rows": [] if closed else price_sources}
+                  "published_items": 0 if closed else len(selected), "publishing_price_day": None}
+        update["published_price_sources"] = {"time": timestamp(), "day": day, "rows": [] if closed else price_sources}
         self.state.update(update)
         return len(selected), changes
 
@@ -1130,6 +1165,7 @@ class SyncService:
             self.sync_phase = "Подключаюсь к Telegram"
             try:
                 await self.connect()
+                await self.hide_previous_price_day()
                 self.state.set("last_check", timestamp())
 
                 old_cache = self.state.get("sources", {})
@@ -1148,17 +1184,22 @@ class SyncService:
                     try:
                         budget = min(MAX_SOURCE_SECONDS, self.settings.response_timeout * (len(reader.source.buttons) + self.settings.catalog_pages + 1) * 2 + 120)
                         result = await asyncio.wait_for(reader.fetch(), timeout=budget)
+                        observed = timestamp()
+                        day = result.day or self.price_day(observed)
                         previous = cache.get(key, {})
                         status = "closed" if result.closed else ("open" if result.items else "empty")
                         eligible = self.source_items(reader.source, result.items)
                         retained = self.source_items(reader.source, [
                             Item.from_dict(item) for item in previous.get("items", [])
                         ]) if result.closed else eligible
-                        fresh_by_source[index].append(status)
+                        record_prices(self.state, day, key, label, result.items, observed)
+                        fresh_by_source[index].append((day, status))
                         cache[key] = {
                             "status": status,
-                            "checked": timestamp(),
-                            "last_success": timestamp(),
+                            "checked": observed,
+                            "last_success": observed,
+                            "status_day": day,
+                            "price_day": previous.get("price_day") if result.closed else day,
                             "messages_count": (getattr(reader, "last_read_stats", None) or {}).get("messages"),
                             "parsed_count": len(result.items),
                             "price_rows_count": (getattr(reader, "last_read_stats", None) or {}).get("price_rows"),
@@ -1176,7 +1217,7 @@ class SyncService:
                             "account": slot,
                         }
                         if status == "open" and self.source_visible(reader.source, slot):
-                            fresh_open_groups.append(eligible)
+                            fresh_open_groups.append((day, eligible))
                     except (errors.AuthKeyDuplicatedError, errors.UnauthorizedError) as exc:
                         if slot == 1:
                             raise LoginRequired("Сессия Telegram отозвана; выполни /login 1 заново") from exc
@@ -1184,7 +1225,7 @@ class SyncService:
                         self.account_errors[slot] = error
                         old = cache.get(key, {})
                         cache[key] = {**old, "error": error, "checked": timestamp(), "account": slot}
-                        fresh_by_source[index].append("error")
+                        fresh_by_source[index].append((self.price_day(), "error"))
                         errors_found.append(label + ": " + error)
                     except errors.FloodWaitError as exc:
                         if slot == 1:
@@ -1192,7 +1233,7 @@ class SyncService:
                         error = f"FloodWait {exc.seconds} сек."
                         old = cache.get(key, {})
                         cache[key] = {**old, "error": error, "checked": timestamp(), "account": slot}
-                        fresh_by_source[index].append("error")
+                        fresh_by_source[index].append((self.price_day(), "error"))
                         errors_found.append(label + ": " + error)
                     except Exception as exc:
                         if isinstance(exc, asyncio.TimeoutError) and self.source_visible(reader.source, slot):
@@ -1216,12 +1257,17 @@ class SyncService:
                             "price_files_count": stats.get("price_files"),
                             "account": slot,
                         }
-                        fresh_by_source[index].append("error")
+                        fresh_by_source[index].append((self.price_day(), "error"))
                         errors_found.append(label + ": " + str(exc))
 
                 self.state.set("sources", cache)
-                statuses = [self._aggregate_status(fresh_by_source[index])
-                            for index in range(len(self.settings.sources))]
+                await self.hide_previous_price_day()
+                day = self.price_day()
+                fresh_open_groups = [group for observed_day, group in fresh_open_groups if observed_day == day]
+                statuses = [
+                    self._aggregate_status(status for observed_day, status in statuses if observed_day == day)
+                    for statuses in fresh_by_source.values()
+                ]
                 if self._three_suppliers_closed(statuses):
                     await self.render(closed=True)
                     message = "Три поставщика закрыты: цены скрыты"
@@ -1259,7 +1305,7 @@ class SyncService:
                 # choose the lowest purchase price before markup.
                 catalog = merge_lowest(fresh_open_groups + [fresh_supernova])
                 self.sync_phase = "Публикую прайс"
-                count, changes = await self.render(items=catalog)
+                count, changes = await self.render(items=catalog, day=day)
                 source_note = "/".join(statuses)
                 if fresh_supernova:
                     source_note += ("/" if source_note else "") + "Supernova: открыт"
@@ -1334,6 +1380,7 @@ class SyncService:
 
     def _cached_source_statuses(self, cache):
         result = []
+        day = self.price_day()
         for source in self.settings.sources:
             values = []
             for slot in (1, 2):
@@ -1344,7 +1391,7 @@ class SyncService:
                 value = cache.get(self.source_cache_key(source, slot), {})
                 if value.get("error"):
                     values.append("error")
-                elif value.get("status"):
+                elif value.get("status") and (value.get("status_day") or self.price_day(value.get("last_success") or "")) == day:
                     values.append(value.get("status"))
             result.append(self._aggregate_status(values))
         return result
@@ -1354,6 +1401,7 @@ class SyncService:
             if not self.ready:
                 raise RuntimeError(self.startup_status())
             await self.connect()
+            await self.hide_previous_price_day()
             cache = self.state.get("sources", {})
             statuses = self._cached_source_statuses(cache)
             closed = (self._three_suppliers_closed(statuses) or
@@ -1418,13 +1466,16 @@ class SyncService:
 
     async def run(self):
         last_start_state = is_open(self.settings)
+        last_day = self.price_day()
         while not self.stop_event.is_set() and not self.reload_requested:
             self.wake.clear()
             self._auto_enable_availability()
             now = asyncio.get_running_loop().time()
             start_state = is_open(self.settings)
+            day = self.price_day()
             interval = self.options().get("poll_seconds", self.settings.poll_seconds)
-            due = sync_due(now, self.last_attempt, self.last_finished, interval) or start_state != last_start_state
+            due = (sync_due(now, self.last_attempt, self.last_finished, interval)
+                   or start_state != last_start_state or day != last_day)
             if self.enabled() and due and not self.busy and now >= self.retry_after:
                 try:
                     await self.sync()
@@ -1432,6 +1483,7 @@ class SyncService:
                     self.startup_error = str(exc)
                     return
                 last_start_state = start_state
+                last_day = day
             if self.reload_requested:
                 return
             try:

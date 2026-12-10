@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from config import Settings, Source
 from supplier import SupplierReader, SupplierTimeout, button_label
@@ -121,9 +121,29 @@ class SupplierTests(unittest.IsolatedAsyncioTestCase):
         notice = message(3, "Спасибо всем!")
         notice.date = datetime(2026, 11, 8, 19, tzinfo=timezone.utc)
         self.client.rows = [price, closed, notice]
-        result = await self.reader.fetch()
+        with patch("supplier.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 11, 9, 10, tzinfo=timezone.utc)
+            result = await self.reader.fetch()
         self.assertFalse(result.closed)
         self.assertEqual(result.items[0].price, 41000)
+
+    async def test_feed_prices_start_at_midnight_moscow_time(self):
+        self.reader.source = Source("@supplier", mode="feed")
+        previous = message(1, "Dyson HS08 — 39000")
+        previous.date = datetime(2026, 12, 9, 20, 59, tzinfo=timezone.utc)
+        current = message(2, "Dyson HS09 — 42000")
+        current.date = datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc)
+        revised = message(3, "Dyson HS08 — 41500")
+        revised.date = previous.date
+        revised.edit_date = current.date
+        old_only = message(4, "Dyson HS05 — 38000")
+        old_only.date = previous.date
+        self.client.rows = [revised, current, previous, old_only]
+        with patch("supplier.datetime", wraps=datetime) as clock:
+            clock.now.return_value = current.date
+            result = await self.reader.fetch()
+        self.assertEqual(result.day, "2026-12-10")
+        self.assertEqual({item.price for item in result.items}, {41500, 42000})
 
     async def test_diagnostics_count_duplicate_price_rows_and_skipped_captions(self):
         self.reader.source = Source("@supplier", mode="feed")

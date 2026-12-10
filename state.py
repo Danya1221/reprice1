@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import tempfile
+from datetime import date
 from pathlib import Path
 
 from database import DatabaseStore
@@ -86,15 +87,19 @@ class StateStore:
         if self.database is not None:
             self.database.set(self.DB_KEY, json.dumps(self.data, ensure_ascii=False, separators=(",", ":")))
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=self.path.name + ".", dir=self.path.parent)
+        self._write_json(self.path, self.data)
+
+    @staticmethod
+    def _write_json(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(self.data, handle, ensure_ascii=False, indent=2)
+                json.dump(data, handle, ensure_ascii=False, indent=2)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(name, self.path)
-            dir_fd = os.open(self.path.parent, os.O_RDONLY)
+            os.replace(name, path)
+            dir_fd = os.open(path.parent, os.O_RDONLY)
             try:
                 os.fsync(dir_fd)
             finally:
@@ -117,3 +122,19 @@ class StateStore:
 
     def set(self, key, value):
         self.update({key: value})
+
+    def get_price_history(self, day):
+        day = date.fromisoformat(day).isoformat()
+        if self.database is not None:
+            payload = self.database.get(f"{self.DB_KEY}:price_history:{day}")
+            return json.loads(payload) if payload else {}
+        path = self.path.with_name(f"{self.path.name}.price-history") / f"{day}.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+    def save_price_history(self, day, data):
+        day = date.fromisoformat(day).isoformat()
+        if self.database is not None:
+            self.database.set(f"{self.DB_KEY}:price_history:{day}", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+        else:
+            path = self.path.with_name(f"{self.path.name}.price-history") / f"{day}.json"
+            self._write_json(path, data)

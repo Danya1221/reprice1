@@ -115,10 +115,11 @@ DJI Mic Mini (2TX+1RX+Charging Case) — 6900"""])
         self.add_other_supplier()
         hi = parse_documents(["iPhone 17 256 Black — 57000\nSamsung S26 12/256 Black — 100"]).items
         other = parse_documents(["Samsung S26 12/256 Black — 65000\nDyson HS08 — 40000"]).items
+        day = self.service.price_day()
         self.state.set("sources", {
-            "@hi": {"status": "open", "items": [item.to_dict() for item in hi]},
-            "account2:@hi": {"status": "open", "items": [item.to_dict() for item in hi]},
-            "@other": {"status": "open", "items": [item.to_dict() for item in other]},
+            "@hi": {"status": "open", "price_day": day, "items": [item.to_dict() for item in hi]},
+            "account2:@hi": {"status": "open", "price_day": day, "items": [item.to_dict() for item in hi]},
+            "@other": {"status": "open", "price_day": day, "items": [item.to_dict() for item in other]},
         })
         state = StateStore(self.state.path)
         service = SyncService(self.client1, self.settings, state)

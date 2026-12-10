@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 from telethon.tl import types
 
@@ -55,7 +56,7 @@ def message(number, text, buttons=()):
 class CatalogSourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_feed_uses_edit_time_for_duplicate_without_reordering_headers(self):
         def at(hour):
-            return datetime(2026, 11, 2, hour, tzinfo=timezone.utc)
+            return datetime.now(ZoneInfo("Europe/Moscow")).replace(hour=hour)
 
         header = message(1, "iPhone 17")
         header.date, header.edit_date = at(7), at(11)
@@ -72,7 +73,7 @@ class CatalogSourceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_new_post_after_edit_wins_and_split_rows_still_parse(self):
         def at(hour):
-            return datetime(2026, 11, 2, hour, tzinfo=timezone.utc)
+            return datetime.now(ZoneInfo("Europe/Moscow")).replace(hour=hour)
 
         older = message(1, "Samsung Galaxy S26 256 Black — 50000")
         older.date, older.edit_date = at(7), at(9)

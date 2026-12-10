@@ -65,7 +65,9 @@ class SupernovaServiceTests(unittest.IsolatedAsyncioTestCase):
         self.service = SyncService(self.client, self.settings, self.state)
         self.service.refresh_format = AsyncMock(return_value=(1, 1))
         self.base = Item("iPhone 17 256 Black 🇪🇺", Decimal("60000"), "RUB", "iPhone 17")
-        self.state.set("sources", {"@hi": {"status": "open", "items": [self.base.to_dict()]}})
+        self.state.set("sources", {"@hi": {
+            "status": "open", "price_day": self.service.price_day(self.msg.date), "items": [self.base.to_dict()],
+        }})
         await self.service.configure_supernova(1)
 
     async def asyncTearDown(self):

@@ -281,7 +281,7 @@ class BotAPIPublisher:
             return "группа публикации ещё не привязана"
         return f"прайс публикуется в {self.target_title or self.target}"
 
-    async def _send(self, content):
+    async def _send(self, content, **options):
         target = await self.ensure_target()
         return await self.api(
             "sendMessage",
@@ -290,9 +290,10 @@ class BotAPIPublisher:
             parse_mode="HTML",
             disable_web_page_preview=True,
             disable_notification=True,
+            **options,
         )
 
-    async def _edit(self, message_id, content):
+    async def _edit(self, message_id, content, **options):
         target = await self.ensure_target()
         return await self.api(
             "editMessageText",
@@ -301,6 +302,7 @@ class BotAPIPublisher:
             text=content,
             parse_mode="HTML",
             disable_web_page_preview=True,
+            **options,
         )
 
     async def _delete(self, message_id):
@@ -322,6 +324,9 @@ class BotAPIPublisher:
 
     def arrange_manifest(self, pages, manifest):
         return manifest
+
+    def price_reply_markup(self, key):
+        return None
 
     async def _verify_or_rebuild_manifest(self, pages, manifest, binding):
         """Keep stored IDs while they exist; replace only deleted price posts.
@@ -347,7 +352,9 @@ class BotAPIPublisher:
         for key, entry in [(key, entry)]:
             probe_content = entry.get("content")
             try:
-                await self._edit(entry["id"], probe_content)
+                markup = entry.get("reply_markup")
+                options = {"reply_markup": markup} if markup else {}
+                await self._edit(entry["id"], probe_content, **options)
             except RuntimeError as exc:
                 text = str(exc).lower()
                 if "message is not modified" in text:
@@ -389,8 +396,13 @@ class BotAPIPublisher:
                 entry = manifest.get(key)
                 message_id = entry.get("id") if entry else None
                 content_hash = digest(content)
+                markup = self.price_reply_markup(key)
+                previous_markup = entry.get("reply_markup") if entry else None
+                options = {}
+                if markup or previous_markup:
+                    options["reply_markup"] = markup or {"inline_keyboard": []}
                 unchanged = bool(
-                    message_id and entry and (
+                    message_id and entry and previous_markup == markup and (
                         entry.get("hash") == content_hash or entry.get("content") == content
                     )
                 )
@@ -401,7 +413,7 @@ class BotAPIPublisher:
                 # editMessageText flood limit. Identical pages now make zero API calls.
                 if message_id and not unchanged:
                     try:
-                        await self._edit(message_id, content)
+                        await self._edit(message_id, content, **options)
                         changes += 1
                         changed_this_page = True
                     except RuntimeError as exc:
@@ -419,7 +431,7 @@ class BotAPIPublisher:
                         "key": key,
                         "text": content,
                     })
-                    message = await self._send(content)
+                    message = await self._send(content, **options)
                     message_id = int(message["message_id"])
                     changes += 1
                     changed_this_page = True
@@ -429,6 +441,8 @@ class BotAPIPublisher:
                     "hash": content_hash,
                     "content": content,
                 }
+                if markup:
+                    manifest[key]["reply_markup"] = markup
                 self.state.update({
                     "published": {"binding": binding, "messages": manifest},
                     "pending_publish": None,

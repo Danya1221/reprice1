@@ -10,7 +10,8 @@ import io
 import logging
 import re
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -26,7 +27,7 @@ from telethon.errors import (
 from telethon.sessions import StringSession
 
 from config import decimal_value
-from prices import marked_price
+from prices import marked_price, price_text
 
 log = logging.getLogger(__name__)
 
@@ -601,6 +602,42 @@ class BotAPIController:
             log.exception("Ошибка callback")
             await self.send(chat_id, "Не удалось применить: " + str(exc))
 
+    async def show_price_history(self, chat_id, value):
+        day, _, query = value.strip().partition(" ")
+        tokens = re.findall(r"\w+", query.casefold())
+        try:
+            day = date.fromisoformat(day).isoformat()
+        except ValueError:
+            tokens = []
+        if not tokens:
+            await self.send(chat_id, "Формат поиска — /history 2026-12-10 Samsung S26")
+            return
+        history = self.service.state.get_price_history(day)
+        matches = []
+        for source in history.values():
+            for offer in source["offers"].values():
+                title = offer["title"].casefold()
+                if all(token in title for token in tokens):
+                    matches.append((source["label"], offer))
+        if not matches:
+            await self.send(chat_id, f"За {day} цены по этой позиции не найдены.")
+            return
+        lines = [f"Закупочные цены за {day}"]
+        for label, offer in matches[:8]:
+            lines.extend(("", offer["title"], label))
+            for row in offer["prices"]:
+                observed = moscow_time(row["observed"]).split(" ", 1)[-1]
+                lines.append(f"{observed} · {price_text(Decimal(row['price']), offer['currency'])}")
+        if len(matches) > 8:
+            lines.extend(("", f"Показано 8 из {len(matches)}. Уточни модель, память или цвет."))
+        message = ""
+        for line in lines:
+            if len(message) + len(line) > 3800:
+                await self.send(chat_id, message)
+                message = ""
+            message += line + "\n"
+        await self.send(chat_id, message.rstrip())
+
     async def handle_message(self, message):
         text = (message.get("text") or "").strip()
         if not text:
@@ -622,7 +659,7 @@ class BotAPIController:
             if self.service.options().get("availability_hidden") or self.service.state.get("published_items") == 0:
                 await self.send(chat_id, "Сейчас наличие скрыто. Источник цены можно посмотреть после публикации свежего прайса.")
                 return
-            if not snapshot:
+            if not snapshot or snapshot.get("day") != self.service.price_day():
                 await self.send(chat_id, "Данные об источниках появятся после следующего успешного обновления прайса.")
                 return
             query = re.split(r"\s+[—–]\s+", text, maxsplit=1)[0].casefold()
@@ -660,7 +697,7 @@ class BotAPIController:
             await self.handle_markup_input(chat_id, user_id, text)
             return
 
-        commands = {"/start", "/help", "/id", "/status", "/sync", "/stop", "/resume", "/markup",
+        commands = {"/start", "/help", "/id", "/status", "/sync", "/stop", "/resume", "/markup", "/history",
                     "/percent", "/interval", "/order", "/rejected", "/login", "/login2", "/accounts", "/cancel"}
         if command not in commands:
             return
@@ -676,6 +713,7 @@ class BotAPIController:
                 text_out = ("🛠 Управление прайсом\n\n/login 1 — подключить аккаунт 1\n/login 2 — подключить аккаунт 2\n/accounts — состояние аккаунтов\n"
                             "/markup 500 — наценка\n/percent 5 — процент\n/interval 15 — интервал в минутах\n"
                             "/order iPhone 17, Samsung, Dyson — порядок блоков\n/rejected — нераспознанные строки\n"
+                            "/history 2026-12-10 Samsung S26 — цены поставщиков за день\n"
                             "/id — твой Telegram ID\n/status /sync /stop /resume")
                 if not self.service.ready:
                     text_out += "\n\n⚠️ " + self.service.startup_status()
@@ -701,6 +739,8 @@ class BotAPIController:
                     await self.send(chat_id, "Сейчас нет активного входа", self.menu())
             elif command == "/status":
                 await self.send(chat_id, self.service.status(), self.menu())
+            elif command == "/history":
+                await self.show_price_history(chat_id, value)
             elif command == "/sync":
                 await self.request_sync(chat_id)
             elif command == "/stop":
