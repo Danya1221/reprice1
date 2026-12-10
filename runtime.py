@@ -385,6 +385,7 @@ class SyncService:
         published_day = pending_day or published.get("day")
         if (self.state.get("published") and (pending_day or self.state.get("published_items") != 0)
                 and published_day != self.price_day()):
+            log.info("Скрываю цены предыдущей версии прайса перед обновлением")
             await self.publisher.hide_existing()
             self.state.update({"published_items": 0, "publishing_price_day": None,
                                "published_price_sources": {"time": timestamp(), "rows": []}})
@@ -589,7 +590,13 @@ class SyncService:
                     if not size or size > MAX_BYTES:
                         raise ValueError("Excel Supernova пуст или больше 5 МБ")
                     payload = await client.download_media(candidate, file=bytes)
-                    items, unavailable = await asyncio.to_thread(parse_supernova, payload)
+                    try:
+                        items, unavailable = await asyncio.to_thread(parse_supernova, payload)
+                    except ValueError as exc:
+                        detail = f"Supernova XLSX: {exc}"
+                        if self.state.get("supernova_error", "") != f"ValueError: {exc}":
+                            log.warning("%s", detail)
+                        raise
                     async with self.supernova_lock:
                         if self.state.get("supernova_settings", {}) != config:
                             return
@@ -1186,6 +1193,7 @@ class SyncService:
                     key = self.source_key(reader, slot)
                     label = reader.source.label + (f" · аккаунт {slot}" if slot > 1 else "")
                     self.sync_phase = f"Читаю {label} ({position}/{len(entries)})"
+                    log.info("Чтение прайса источника %d/%d, аккаунт %d", position, len(entries), slot)
                     try:
                         budget = min(MAX_SOURCE_SECONDS, self.settings.response_timeout * (len(reader.source.buttons) + self.settings.catalog_pages + 1) * 2 + 120)
                         result = await asyncio.wait_for(reader.fetch(), timeout=budget)
@@ -1273,6 +1281,8 @@ class SyncService:
                     self._aggregate_status(status for observed_day, status in statuses if observed_day == day)
                     for statuses in fresh_by_source.values()
                 ]
+                log.info("Чтение прайса завершено за %s: %d открытых источников, %d ошибок",
+                         day, len(fresh_open_groups), len(errors_found))
                 if self._three_suppliers_closed(statuses):
                     await self.render(closed=True)
                     message = "Три поставщика закрыты: цены скрыты"
@@ -1472,6 +1482,9 @@ class SyncService:
     async def run(self):
         last_start_state = is_open(self.settings)
         last_day = self.price_day()
+        log.info("Обновление прайса: %s, ручное скрытие: %s",
+                 "включено" if self.enabled() else "на паузе",
+                 "да" if self.options().get("availability_hidden", False) else "нет")
         while not self.stop_event.is_set() and not self.reload_requested:
             self.wake.clear()
             self._auto_enable_availability()
