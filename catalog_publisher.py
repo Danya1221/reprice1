@@ -23,6 +23,21 @@ def message_link(chat_id, message_id, username=""):
     return None
 
 
+def back_button(chat_id, message_id, text):
+    return {"inline_keyboard": [[{"text": text, "url": message_link(chat_id, message_id)}]]}
+
+
+def post_link_label(brand, labels):
+    names = [re.sub(r"^" + re.escape(brand) + r"\s+", "", label, flags=re.I) for label in labels]
+    label = " / ".join(names)
+    if len(label) <= 48:
+        return label
+    lead = names[0]
+    if len(lead) > 31:
+        lead = lead[:30].rstrip() + "…"
+    return lead if len(names) == 1 else f"{lead} и ещё {len(names) - 1}"
+
+
 def page_title(content):
     match = re.match(r"<b>\s*(?:—\s*)?(.*?)(?:\s*—)?\s*</b>", content)
     return html.unescape(match[1]) if match else "Прайс"
@@ -217,7 +232,7 @@ class CatalogPublisher(PinnedBotAPIPublisher):
 
     def _model_batches(self, pages):
         if not message_link(self.target, 1):
-            return [], {}
+            return [], {}, []
         models = getattr(pages, "models", {})
         if not models:
             published = self.state.get("published_navigation", {})
@@ -227,13 +242,18 @@ class CatalogPublisher(PinnedBotAPIPublisher):
         for key in pages:
             if key in models:
                 model = models[key]
-                labels = model.get("model_labels", [model["label"]])
-                groups.setdefault(model["brand"], []).extend((key, label) for label in labels)
+                labels = model.get("model_labels") or [model["label"]]
+                brand = model["brand"]
+                groups.setdefault(brand, []).append((key, post_link_label(brand, labels)))
         batches = []
+        direct = []
         for brand, keys in groups.items():
+            if len(keys) == 1:
+                direct.append(keys[0][0])
+                continue
             chunks = [keys[i:i + MENU_PAGE_SIZE] for i in range(0, len(keys), MENU_PAGE_SIZE)]
             batches.extend((brand, index, len(chunks), chunk) for index, chunk in enumerate(chunks))
-        return batches, models
+        return batches, models, direct
 
     async def _prepare_model_menus(self, count):
         binding = self.binding()
@@ -275,7 +295,7 @@ class CatalogPublisher(PinnedBotAPIPublisher):
 
         changes = 0
         while len(records) < count:
-            changes += await self._catalog_entry(records, len(records), "Выбор модели", [], MODEL_MENUS)
+            changes += await self._catalog_entry(records, len(records), "Раздел прайса", [], MODEL_MENUS)
         return records, changes
 
     async def _update_model_menus(self, batches, records, catalog_id):
@@ -283,12 +303,12 @@ class CatalogPublisher(PinnedBotAPIPublisher):
         changes = 0
         for position, (brand, index, count, keys) in enumerate(batches):
             buttons = [
-                {"text": label.removeprefix(brand + " ")[:64],
+                {"text": label,
                  "url": message_link(self.target, manifest[key]["id"])}
                 for key, label in keys
             ]
-            rows = [buttons[start:start + 2] for start in range(0, len(buttons), 2)]
-            text = f"{brand}\nВыбери модель"
+            rows = [[button] for button in buttons]
+            text = f"{brand}\nВыбери часть прайса"
             if count > 1:
                 text += f"\nСтраница {index + 1} из {count}"
                 links = []
@@ -299,6 +319,35 @@ class CatalogPublisher(PinnedBotAPIPublisher):
                 rows.append(links)
             rows.append([{"text": "‹ К каталогу", "url": message_link(self.target, catalog_id)}])
             changes += await self._catalog_entry(records, position, text, rows, MODEL_MENUS)
+        return changes
+
+    def _price_return_buttons(self, batches, menu_records, direct, catalog_id=None):
+        buttons = {
+            key: back_button(self.target, menu_records[i]["id"], "‹ К разделу")
+            for i, (_, _, _, keys) in enumerate(batches) for key, _ in keys
+        }
+        if catalog_id:
+            buttons.update(dict.fromkeys(direct, back_button(self.target, catalog_id, "‹ К каталогу")))
+        return buttons
+
+    async def _update_price_returns(self, buttons):
+        stored = self.state.get("published", {})
+        manifest = stored.get("messages", {})
+        changes = 0
+        for key, markup in buttons.items():
+            entry = manifest[key]
+            if entry.get("reply_markup") == markup:
+                continue
+            try:
+                await self.api("editMessageReplyMarkup", chat_id=self.target, message_id=entry["id"],
+                               reply_markup=markup)
+                changes += 1
+            except RuntimeError as exc:
+                if "message is not modified" not in str(exc).lower():
+                    raise
+            entry["reply_markup"] = markup
+            self.state.set("published", stored)
+            await asyncio.sleep(max(0, self.settings.send_delay))
         return changes
 
     async def _prepare_catalog(self, count):
@@ -375,7 +424,8 @@ class CatalogPublisher(PinnedBotAPIPublisher):
                 brand = model["brand"]
                 entry.update(model, label=model["label"])
                 if brand not in brands_added:
-                    buttons.append({"text": brand, "url": message_link(self.target, model_menus[brand])})
+                    destination = model_menus.get(brand, manifest[key]["id"])
+                    buttons.append({"text": brand, "url": message_link(self.target, destination)})
                     brands_added.add(brand)
             else:
                 buttons.append({"text": label, "url": link})
@@ -440,32 +490,38 @@ class CatalogPublisher(PinnedBotAPIPublisher):
             await self.ensure_target()
             await self._repair_first_message_layout_once()
             await self._ensure_first_message()
-            batches, models = self._model_batches(pages)
+            batches, models, direct = self._model_batches(pages)
             menu_records, changes = await self._prepare_model_menus(len(batches))
-            menu_ids = {brand: menu_records[i]["id"] for i, (brand, first, _, _) in enumerate(batches) if not first}
-            self._price_markups = {
-                key: {"inline_keyboard": [[{"text": "‹ К выбору моделей",
-                                           "url": message_link(self.target, menu_records[i]["id"])}]]}
-                for i, (_, _, _, keys) in reversed(list(enumerate(batches))) for key, _ in keys
-            }
+            root = self.catalog_records()
+            self._price_markups = self._price_return_buttons(
+                batches, menu_records, direct, root[0]["id"] if root else None,
+            )
             try:
                 changes += await super().publish(pages)
                 manifest = self.state.get("published", {}).get("messages", {})
                 price_ids = [manifest[key]["id"] for key in pages]
-                if batches and price_ids != sorted(price_ids):
+                if models and price_ids != sorted(price_ids):
                     # A post deleted after the recovery probe may have been
                     # replaced at the end. Restore physical order before linking.
                     changes += await super().publish(pages)
             finally:
                 self._price_markups = {}
             records = await self._prepare_catalog(1)
-            changes += await self._update_model_menus(batches, menu_records, records[0]["id"])
+            root_id = records[0]["id"]
+            changes += await self._update_model_menus(batches, menu_records, root_id)
+            menu_ids = {brand: menu_records[i]["id"] for i, (brand, first, _, _) in enumerate(batches) if not first}
             force_catalog = int(self.state.get("catalog_layout_version", 0) or 0) < 10
             if force_catalog:
                 for record in records:
                     record["hash"] = ""
                 self.save_catalog(records)
             changes += await self._update_catalog(pages, records, models, menu_ids)
+            if records[0]["id"] != root_id:
+                root_id = records[0]["id"]
+                changes += await self._update_model_menus(batches, menu_records, root_id)
+            changes += await self._update_price_returns(
+                self._price_return_buttons(batches, menu_records, direct, root_id)
+            )
             if force_catalog:
                 self.state.set("catalog_layout_version", 10)
             await self._trim_catalog(self.catalog_records("samsung_menu"), state_key="samsung_menu")

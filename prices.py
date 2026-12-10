@@ -109,6 +109,8 @@ GARMIN_ARTICLE_LABEL = r"(?:арт(?:икул)?\.?|sku|part\s*(?:number|no)\.?)\
 GARMIN_ARTICLE_FRAGMENT = re.compile(r"\(?\s*(?:" + GARMIN_ARTICLE_LABEL + r")?\b(" + GARMIN_PART + r")\b\s*\)?", re.I)
 BRANDS = (
     ("Acer", r"\bacer\b|^\s*(?:монитор\s+\S+\s+)?nitro\s+vg\d"),
+    ("Lenovo", r"\blenovo\b|^\s*legion\s+y\d+\b"),
+    ("Motorola", r"\bmotorola\b|^\s*moto\s+(?:edge|g\s*\d+|razr)\b"),
     ("Игры", r"^\s*GTA\s*(?:6|VI)\b"),
     ("Ray-Ban Meta", r"ray[\s-]?ban|wayfarer|skyler"),
     ("Oakley Meta", r"\boakley\b"),
@@ -301,7 +303,10 @@ def garmin_name(title):
     article = garmin_article(title)
     if article:
         title = GARMIN_ARTICLE_FRAGMENT.sub(" ", title)
+    title = re.sub(r"^garmin\b", "Garmin", title, flags=re.I)
     title = re.sub(r"^Garmin\s+f[eēé]nix\b", "Garmin Fenix", title, flags=re.I)
+    title = re.sub(r"^(Garmin\s+)(Forerunner|Enduro|Venu|Vivoactive|Epix|Instinct)\b",
+                   lambda match: match[1] + match[2].title(), title, flags=re.I)
     title = re.sub(r"^(Garmin Fenix \d+)\s+pro\b", r"\1 Pro", title, flags=re.I)
     title = re.sub(r"\b(in\s*reach|balck|solar)\b",
                    lambda match: {"inreach": "inReach", "balck": "Black", "solar": "Solar"}[
@@ -1184,6 +1189,14 @@ def normal_title(title, context=""):
     title = strip_decoration(APPLE_WARRANTY_NOTICE.sub("", strip_decoration(title)))
     context = APPLE_WARRANTY_NOTICE.sub("", strip_decoration(context))
     title = xiaomi_supplier_name(title, context)
+    # Older supplier headings could spill over into unrecognized phone lines.
+    title = re.sub(
+        r"^Bowers\s*&\s*Wilkins\s+(?=(?:(?:Lenovo\s+)?Legion\s+Y\d+|"
+        r"(?:Motorola\s+)?Moto\s+Edge\s+\d+|Motorola\s+Edge\s+\d+)\b)", "",
+        title, flags=re.I,
+    )
+    title = re.sub(r"^Legion\s+(?=Y\d+\b)", "Lenovo Legion ", title, flags=re.I)
+    title = re.sub(r"^(?:Motorola\s+)?Moto\s+Edge\s+(?=\d)", "Motorola Edge ", title, flags=re.I)
     if GARMIN_MODEL.match(FLAGS.sub("", title).strip()):
         title = "Garmin " + title
     # Explicit supplier shorthand must win over a preceding brand header.
@@ -2672,7 +2685,7 @@ CATALOG_SMALL_BRAND_SECTIONS = {
     "Аксессуары": {"Baseus"},
     "Игры и консоли": {"Игры", "Meta Quest", "Nintendo", "PlayStation", "Steam", "Xbox"},
     "Бытовая техника": {"Dreame", "Dyson", "Laifen", "Miele", "Roborock"},
-    "Смартфоны и планшеты": {"Honor", "Huawei", "Infinix", "Nothing", "Nubia", "OnePlus", "OPPO",
+    "Смартфоны и планшеты": {"Honor", "Huawei", "Infinix", "Lenovo", "Motorola", "Nothing", "Nubia", "OnePlus", "OPPO",
                               "POCO", "Realme", "Redmi", "Tecno", "Vivo", "Xiaomi"},
 }
 CATALOG_SMALL_BRAND_LIMIT = 3

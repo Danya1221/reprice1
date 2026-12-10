@@ -45,6 +45,19 @@ EXPECTED_BLOCKS = (
 
 
 class SupplierCategoryTests(unittest.TestCase):
+    def test_legion_and_moto_do_not_inherit_the_audio_supplier_header(self):
+        examples = (("Legion Y70 12/256 Black", "Lenovo"),
+                    ("Moto Edge 70 (X70 Air) 12/256 Black", "Motorola"))
+        for title, brand in examples:
+            with self.subTest(title=title):
+                fresh = parse_documents(["Bowers & Wilkins\n" + title + " — 40000"]).items[0]
+                cached = Item.from_dict({**fresh.to_dict(), "block": "Bowers & Wilkins",
+                                         "title": "Bowers & Wilkins " + title})
+                self.assertEqual(fresh.block, brand)
+                self.assertEqual(cached.block, brand)
+                self.assertEqual(cached.title, fresh.title)
+                self.assertTrue(fresh.title.startswith(brand))
+
     def test_samsung_a_shorthand_and_other_reported_rows_leave_uncategorized_goods(self):
         examples = (
             ("A36 8/256 Lavender 🇦🇪", "Samsung A + S25", "Samsung A36"),
