@@ -1128,6 +1128,11 @@ class SyncService:
                   "published_items": 0 if closed else len(selected), "publishing_price_day": None}
         update["published_price_sources"] = {"time": timestamp(), "day": day, "rows": [] if closed else price_sources}
         self.state.update(update)
+        if not closed:
+            menu = self.state.get("samsung_menu", {})
+            menu_count = len(menu.get("messages", [])) if menu.get("binding") == self.publisher.binding() else 0
+            log.info("Прайс опубликован за %s: %d позиций, %d постов, страниц меню Samsung: %d, изменений: %d",
+                     day, len(selected), len(pages), menu_count, changes)
         return len(selected), changes
 
     @staticmethod
